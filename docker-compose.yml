@@ -25,6 +25,7 @@ services:
     ports: ["8000:8000"]
     volumes:
       - hfcache:/root/.cache/huggingface     # embedding model cache
+      - transcripts_cache:/app/data          # cloned transcript repo, re-used across ingest runs
     depends_on:
       db: { condition: service_healthy }
 
@@ -38,3 +39,4 @@ services:
 volumes:
   pgdata:
   hfcache:
+  transcripts_cache:

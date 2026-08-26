@@ -166,6 +166,7 @@ services:
     ports: ["8000:8000"]
     volumes:
       - hfcache:/root/.cache/huggingface     # embedding model cache
+      - transcripts_cache:/app/data          # cloned transcript repo, re-used across ingest runs
     depends_on:
       db: { condition: service_healthy }
 
@@ -179,7 +180,15 @@ services:
 volumes:
   pgdata:
   hfcache:
+  transcripts_cache:
 ```
+
+**Implementation note (Phase 1):** `env_file` uses Compose's `{path, required: false}`
+form (Compose v2.24+) so startup works with no `.env` file at all, not just an
+empty one — see README for the minimum Compose version. Embeddings are
+implemented with `fastembed` (ONNX runtime, CPU-native) rather than
+`sentence-transformers`/`torch`, same model, same CPU-only constraint, without
+pulling a multi-GB torch/CUDA wheel into the image.
 
 **Host prerequisite that breaks everything if missed:** Ollama binds to
 `127.0.0.1` by default and will refuse connections from the container. Set
