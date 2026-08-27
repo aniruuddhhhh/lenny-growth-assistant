@@ -1,0 +1,501 @@
+# architecture.md — The Lenny Growth Assistant
+
+> **Status note.** Sections marked ✅ describe code that exists and has been
+> verified. Sections marked ⏳ describe the intended design for components not
+> yet built at the time of writing. Before submission, every ⏳ must be
+> reconciled against the actual implementation — a document that disagrees with
+> its own repository is worse than no document.
+
+---
+
+## 1. System overview
+
+Three processes and one host dependency.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  Docker Compose network                                      │
+│                                                              │
+│   ┌───────────┐        ┌──────────────────────────────┐      │
+│   │   web     │ ─HTTP─▶│           api                │      │
+│   │ Next.js   │        │  FastAPI                     │      │
+│   │  :3000    │◀───────│  :8000                       │      │
+│   └───────────┘        │                              │      │
+│                        │  ┌────────────────────────┐  │      │
+│                        │  │ AgentProvider (ABC)    │  │      │
+│                        │  │  ├ OllamaAgentProvider │──┼──────┼──▶ Ollama
+│                        │  │  └ ClaudeAgentProvider │──┼──────┼──▶ Anthropic API
+│                        │  └────────────────────────┘  │      │    (optional)
+│                        │  ┌────────────────────────┐  │      │
+│                        │  │ retrieval  │ ingest    │  │      │
+│                        │  │ skills     │ artifacts │  │      │
+│                        │  └────────────────────────┘  │      │
+│                        └──────────────┬───────────────┘      │
+│                                       │ SQL                  │
+│                        ┌──────────────▼───────────────┐      │
+│                        │  db — pgvector/pgvector:pg16 │      │
+│                        └──────────────────────────────┘      │
+└──────────────────────────────────────────────────────────────┘
+                                       │
+                              host: Ollama :11434
+```
+
+**Ollama runs on the host, not in Compose.** Containerising it would require
+`nvidia-container-toolkit` and GPU passthrough configuration on every
+evaluator's machine. Reaching a host process over `host.docker.internal` costs
+one line of configuration instead.
+
+---
+
+## 2. Component boundaries ✅
+
+Each package owns one concern and depends only on what sits below it.
+
+| Package | Responsibility | Must not |
+|---|---|---|
+| `api/` | HTTP contracts, validation, error envelopes | Contain retrieval, prompt, or model logic |
+| `agent/` | Provider abstraction, tool registry, agent loop | Know about HTTP or the ORM |
+| `skills/` | Ship 30 essay, artifact emission | Call a model provider directly — it receives one |
+| `retrieval/` | Embedding, kNN, floor enforcement, citation assembly | Know which model will consume the results |
+| `ingest/` | Fetch, chunk, embed, index, refresh | Be reachable from the request path |
+| `db/` | Models and session management | Contain business logic |
+
+The rule that matters: **`retrieval/` does not know which provider will consume
+its output, and `agent/` does not know how retrieval works.** That boundary is
+what allows two provider implementations to share one grounding pipeline
+without duplicating it.
+
+---
+
+## 3. Database schema ✅
+
+PostgreSQL 16 with the `vector` extension. One Alembic migration creates all six
+tables; ingestion populates the first two and the request path populates the
+rest.
+
+### transcripts
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid | PK |
+| `episode_slug` | text | Unique. Stable identifier from the source repo. |
+| `title`, `guest` | text | Parsed from the transcript header |
+| `source_url` | text | Public episode URL, surfaced in citations |
+| `source_path` | text | Path within the source repository |
+| `content_hash` | text | Drives incremental refresh |
+| `ingested_at` | timestamptz | |
+
+### chunks
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid | PK |
+| `transcript_id` | uuid | FK → transcripts, cascade |
+| `chunk_index` | int | Position within the episode; used for citation ordering |
+| `content` | text | |
+| `token_count` | int | |
+| `embedding` | vector(384) | bge-small-en-v1.5 |
+
+`CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);`
+
+### sessions
+`id`, `title`, `provider`, `model`, `metadata jsonb`, `created_at`,
+`updated_at`. Provider and model are recorded **per session**, so a conversation
+carries the record of which model produced it.
+
+### messages
+`id`, `session_id` FK, `role` (`user` | `assistant` | `tool`), `content`,
+`provider`, `model`, `latency_ms`, `token_count`, `created_at`.
+
+### citations
+`id`, `message_id` FK, `chunk_id` FK, `rank`, `score`. The join table that makes
+grounding auditable: any assistant message can be traced to the exact chunks
+that produced it, with the similarity score that admitted each one.
+
+### artifacts
+`id`, `session_id` FK, `message_id` FK, `type` (`markdown` | `html`), `title`,
+`content`, `created_at`.
+
+**Why citations is a table rather than a JSON column.** Grounded-answer rate is
+the primary product metric. As a table it is a `GROUP BY` away; as embedded
+JSON it would need parsing to compute. The metric shaped the schema.
+
+---
+
+## 4. Ingestion flow ✅
+
+```
+git clone/pull ──▶ parse ──▶ chunk ──▶ embed (CPU) ──▶ upsert ──▶ index
+```
+
+1. **Fetch.** The source repository is cloned into a persistent volume and
+   pulled on subsequent runs rather than re-cloned.
+2. **Parse.** Transcripts are speaker-turn dialogue with `Speaker (timestamp):`
+   headers. One regex covers both `HH:MM:SS` and `MM:SS` variants and handles
+   301 of 303 files. The 2 outliers — one without timestamps, one with a
+   bracket-prefixed variant — fall through to paragraph-boundary chunking
+   automatically.
+3. **Chunk.** Speaker turns are merged to approximately 500 tokens with 75
+   tokens of overlap. A single turn is split internally only if it alone exceeds
+   the budget, and then at sentence boundaries. **Chunks never cut
+   mid-sentence** — a fragment quoted in a citation must be readable on its own.
+4. **Embed.** `BAAI/bge-small-en-v1.5` via fastembed, CPU only.
+5. **Upsert.** `content_hash` per transcript. Unchanged files are skipped;
+   changed files have their chunks replaced. This is the refresh mechanism —
+   re-running ingestion is idempotent and incremental.
+
+**Default corpus is 25 episodes** (`INGEST_EPISODE_LIMIT`). `--limit 0` ingests
+the full ~303. See §10 for why the default is bounded.
+
+### Why fastembed rather than sentence-transformers
+
+`sentence-transformers` pulls in PyTorch, which pulls CUDA wheels — hundreds of
+megabytes for a model that must run on CPU anyway, since all 4 GB of VRAM is
+reserved for the language model. fastembed runs the same model through ONNX with
+no torch dependency. Same weights, materially smaller image.
+
+---
+
+## 5. Retrieval and grounding ✅
+
+```
+query ──▶ embed ──▶ corpus check ──▶ kNN (pgvector) ──▶ floor ──▶ citations
+                          │                                │
+                    EMPTY_CORPUS                     NO_RELEVANT_CONTEXT
+```
+
+`k = 6`. Deliberately low: the local model has an 8192-token context, and small
+models degrade sharply as context grows. Six chunks at ~450 tokens leaves room
+for history and instructions.
+
+### Two distinct empty states
+
+These are separate error codes because they require opposite user actions.
+
+| Condition | Code | Message to user |
+|---|---|---|
+| Zero chunks in the database | `EMPTY_CORPUS` | The knowledge base is empty — run the ingestion command |
+| Corpus present, nothing above floor | `NO_RELEVANT_CONTEXT` | The transcripts do not cover this |
+
+Collapsing them would tell an evaluator who has not yet ingested that Lenny's
+Podcast never discussed product-market fit. Corpus presence is checked with a
+cheap `COUNT` before the kNN query runs.
+
+### Floor calibration — measured, not guessed
+
+Cosine similarity (`1.0 - cosine_distance`), measured across three query
+classes:
+
+| Class | Example | Observed range |
+|---|---|---|
+| On-topic | "How do I find product-market fit?" | 0.72 – 0.79 |
+| Adjacent, uncovered | "Best CRM for a 10-person sales team?" | 0.68 – 0.69 |
+| Off-topic | "How do I replace a car battery?" | 0.47 – 0.51 |
+
+`RETRIEVAL_SIMILARITY_FLOOR = 0.60` — the midpoint of the widest reliable
+separation (0.51 → 0.68), leaving roughly 0.09 of margin on each side.
+
+**Grounding is enforced in code, not by prompt.** When retrieval returns nothing
+above the floor, the request short-circuits to the no-answer response and
+**makes zero model calls**. A prompt instruction can be talked around; a code
+path returning before the model is invoked cannot.
+
+### Structural limitation of a single global floor
+
+The on-topic floor (0.72) sits only ~0.03 above the adjacent-uncovered ceiling
+(0.69). A single global threshold can therefore reliably separate *"nothing like
+this exists in the corpus"* from everything else, but **cannot** separate *"this
+specific narrow topic is not covered"* from a genuine match.
+
+This is a property of the mechanism, not a defect. **Citations are the
+mitigation**: the user sees which episodes produced the answer and judges
+relevance themselves. Retrieval filters the coarse case; the interface handles
+the fine one.
+
+This scopes the primary metric precisely. **Grounded-answer rate measures
+compliance — every answer either cites or declines — not relevance.** It is
+honest and computable; it is not a quality guarantee.
+
+### Known limitation: BGE query instruction prefix
+
+BGE retrieval models are trained with an instruction prefix on queries but not
+passages. fastembed applies none — `query_embed()`, `passage_embed()` and
+`embed()` all resolve to identical behaviour for this model, confirmed by
+reading the package source.
+
+Not corrected, deliberately. Adding the prefix shifts all three score bands and
+invalidates the floor calibration above, and there is no labelled evaluation set
+to prove the change is a net gain. Trading a measured calibration for an
+unmeasured improvement is a bad trade. fastembed's own registry notes that
+prefixes are "not so necessary" for v1.5, which was fine-tuned to reduce this
+dependence. Recorded as uncorrected degradation of unquantified size.
+
+---
+
+## 6. Agent routing and the model toggle ⏳
+
+### The requirement conflict
+
+The engagement brief requires the agent layer to be built on the Claude Agent
+SDK, and separately requires the demo to run on Ollama. The Agent SDK drives
+Claude models. It does not drive Ollama.
+
+Routing the SDK through an Anthropic-format translation proxy was rejected:
+tool-calling fidelity through a translation layer into a 3B quantised model is
+the least predictable part of an already tight build, and a failure there would
+be invisible until it produced a wrong answer.
+
+### The resolution
+
+```
+                    ┌─────────────────────────┐
+                    │   AgentProvider (ABC)   │
+                    │  run(messages, tools)   │
+                    └────────┬────────────────┘
+                    ┌────────┴────────┐
+        ┌───────────▼──────┐   ┌──────▼──────────────┐
+        │ OllamaAgentProv. │   │ ClaudeAgentProvider │
+        │ hand-rolled loop │   │ Claude Agent SDK    │
+        │ zero keys        │   │ ANTHROPIC_API_KEY   │
+        └──────────────────┘   └─────────────────────┘
+                    └────────┬────────┘
+                    ┌────────▼────────────────┐
+                    │  shared tool registry   │
+                    │  shared skill modules   │
+                    │  shared retrieval       │
+                    └─────────────────────────┘
+```
+
+Both implementations satisfy one interface and consume one tool registry and one
+set of skills. Only the loop differs.
+
+**What this costs.** The local path does not get the Agent SDK's hooks,
+subagents, or session forking. On hardware where the local model is a 3B
+quantised model, those features would be unusable anyway. Predictability was
+worth more than feature parity.
+
+### Toggle behaviour
+
+`LLM_PROVIDER=ollama|claude`, read at startup. Surfaced at `GET /api/config`,
+displayed as a badge in the interface, and recorded per session in the database.
+
+**Fallback:** if `LLM_PROVIDER=claude` and no key is present, the application
+does not fail to start. `/api/config` reports the cloud provider as unavailable,
+the interface disables the toggle with an explanatory tooltip, and the local
+path continues to serve. **Degraded, never dead** — an evaluator who has no
+Anthropic key still gets a fully working product.
+
+---
+
+## 7. API surface ⏳
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Liveness. 200 whenever the process is up. |
+| GET | `/health/deep` | Per-component status: `db`, `ollama`, `embeddings`, `cloud_llm`. Returns 200 with a status map; never raises. |
+| GET | `/api/config` | Active provider, model, provider availability |
+| POST | `/api/sessions` | Create |
+| GET | `/api/sessions` | List |
+| GET | `/api/sessions/{id}` | Detail with message history |
+| DELETE | `/api/sessions/{id}` | |
+| POST | `/api/sessions/{id}/messages` | Chat. Returns message, citations, artifact id if produced. |
+| GET | `/api/sessions/{id}/messages` | History |
+| GET | `/api/artifacts/{id}` | Artifact content |
+
+`/health` and `/health/deep` are separate because they answer different
+questions. Liveness must never depend on a database round-trip, or a slow query
+gets a healthy container restarted. Diagnostics must check everything.
+
+### Error envelope
+
+```json
+{ "error": {
+    "code": "OLLAMA_UNAVAILABLE",
+    "message": "Local model server is not reachable.",
+    "detail": "Connection refused to http://host.docker.internal:11434",
+    "request_id": "01J..."
+}}
+```
+
+Codes: `EMPTY_CORPUS`, `NO_RELEVANT_CONTEXT`, `OLLAMA_UNAVAILABLE`,
+`MODEL_TIMEOUT`, `CLOUD_KEY_MISSING`, `DB_UNAVAILABLE`, `SESSION_NOT_FOUND`,
+`VALIDATION_ERROR`.
+
+Every request and response body is a Pydantic model. `request_id` appears in
+both the envelope and every structured log line for that request, so a user
+reporting an error hands you the key to its full trace.
+
+---
+
+## 8. Security ⏳
+
+### Generated HTML is untrusted
+
+It is produced by a language model from user-influenced input. It is treated
+exactly as third-party code would be.
+
+```jsx
+<iframe
+  sandbox="allow-scripts"      /* deliberately WITHOUT allow-same-origin */
+  srcDoc={withCSP(content)}
+  referrerPolicy="no-referrer"
+/>
+```
+
+`allow-scripts` without `allow-same-origin` places the frame in an **opaque
+origin**. Scripts execute — so a demonstrated artifact is genuinely interactive
+— but they cannot read the parent DOM, cookies, or storage. **Specifying both
+flags together defeats the sandbox entirely**, because the frame can then reach
+up and remove its own `sandbox` attribute. This is the single detail that makes
+the mechanism work rather than merely appear to.
+
+A CSP is injected into the document head:
+
+```
+default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline';
+```
+
+`default-src 'none'` blocks all outbound network requests from the artifact. A
+generated snippet cannot exfiltrate conversation content to a remote endpoint,
+nor load a remote script.
+
+| Capability | HTML artifact | Markdown artifact |
+|---|---|---|
+| Inline CSS | permitted | permitted (sanitized subset) |
+| Inline JS | permitted, opaque origin | blocked |
+| Outbound network | blocked by CSP | blocked |
+| Parent DOM / cookies / storage | blocked (no `allow-same-origin`) | n/a |
+| Remote images | blocked (`img-src data:`) | blocked |
+| Raw HTML passthrough | n/a | blocked (`rehype-raw` disabled) |
+| Form submission | blocked (no `allow-forms`) | n/a |
+| Top-level navigation | blocked (no `allow-top-navigation`) | n/a |
+
+Markdown is sanitized twice: server-side before storage, so the database never
+holds hostile content, and client-side at render via `rehype-sanitize` with raw
+HTML disabled.
+
+### Secrets
+
+`.env` is gitignored from the first commit. `.env.example` carries no values.
+Nothing is logged that contains a key. The default configuration requires no
+credentials at all.
+
+### Data egress
+
+On the default local path, no data leaves the machine. On the cloud path,
+retrieved transcript chunks and user questions are sent to the provider. This is
+stated in the README so an operator makes an informed choice rather than
+discovering it.
+
+---
+
+## 9. Observability ⏳
+
+Structured JSON logs via `structlog`. Every line carries `request_id`,
+`session_id`, `provider`, `model`.
+
+| Event | Fields | Diagnoses |
+|---|---|---|
+| `retrieval.query` | query, k, top_score, passed_floor, latency_ms | Retrieval failures, floor tuning |
+| `model.call` | provider, model, prompt_tokens, latency_ms | Model performance and cost |
+| `model.error` | code, provider | Provider outages |
+| `artifact.render` | type, bytes | Artifact failures |
+| `db.error` | operation, code | Persistence failures |
+| `ingest.progress` | episode, chunks, status | Ingestion runs |
+
+`retrieval.query` logging `top_score` and `passed_floor` is what makes
+grounded-answer rate computable from logs alone, without instrumenting the
+application further.
+
+### Resilience matrix
+
+| Failure | Behaviour |
+|---|---|
+| Ollama not running | 503 `OLLAMA_UNAVAILABLE`; UI banner naming the fix |
+| `ANTHROPIC_API_KEY` absent | Cloud marked unavailable; toggle disabled; local path unaffected |
+| Model timeout | 504 `MODEL_TIMEOUT`; session preserved |
+| Empty corpus | `EMPTY_CORPUS`; UI names the ingest command |
+| Nothing above floor | `NO_RELEVANT_CONTEXT`; honest decline; zero model calls |
+| Database unavailable | `/health/deep` reports it; 503 on chat; UI degrades, does not blank |
+
+---
+
+## 10. Deployment topology
+
+### Local — the delivered configuration ✅
+
+`docker compose up` with **no `.env` file present at all**. Compose's optional
+`env_file` syntax (`required: false`) is used so a fresh clone — where `.env` is
+gitignored and therefore absent — starts successfully. This requires Docker
+Compose v2.24.0 or later; the version verified against is stated in the README.
+
+Host prerequisites: Docker Desktop, and Ollama with `OLLAMA_HOST=0.0.0.0` so it
+accepts connections from the container. On Windows this is set with `setx` and
+requires a full restart of the Ollama process, not a shell export. `extra_hosts:
+host.docker.internal:host-gateway` is retained in the compose file — redundant
+on Docker Desktop, necessary on Linux, and portability is worth one line.
+
+### Measured ingestion cost, and why the default corpus is bounded ✅
+
+Profiling a 47-chunk episode:
+
+| Stage | Time |
+|---|---|
+| parse | 0.00 s |
+| chunk | 0.43 s |
+| **embed** | **33.46 s** |
+| insert | 0.08 s |
+
+Embedding is ~98% of ingestion time. Investigation findings:
+
+- A single ~488-token chunk takes 0.77 s. A batch of 47 takes 32.75 s — **batching
+  produces no speedup at this sequence length.** A synthetic control of equal
+  total length reproduced it, ruling out content-specific effects.
+- Pinning ONNX thread count (12 / 6 / auto) changed nothing (31–36 s throughout).
+- The container sees all 12 host cores (`nproc` = 12), so this is not a
+  virtualisation CPU cap. Observed utilisation stayed at 200–425%.
+- fastembed loads `qdrant/bge-small-en-v1.5-onnx-q`, the **int8-quantised**
+  variant, and its registry offers no fp32 alternative under that name.
+
+**Hypothesis, explicitly unconfirmed:** int8 kernels depend on VNNI CPU
+instructions for their speed advantage, which may not be reliably exposed
+through Docker Desktop's virtualisation layer — potentially making the
+"optimised" quantised path slower than fp32 would be. This could not be
+A/B tested because no fp32 variant is registered under that model name. It is
+recorded as a hypothesis, not a finding.
+
+**Consequence for deployment:** the default corpus is 25 episodes
+(~11 minutes of one-time ingestion). Full-corpus ingestion via `--limit 0`
+extrapolates to roughly 2–2.5 hours and is documented as an unbounded one-time
+operation, not part of the setup budget.
+
+Two candidate optimisations were considered and rejected. Reducing chunk size
+from 500 to 300 tokens would cut embedding time roughly proportionally, but it
+fragments speaker turns — trading retrieval quality, the product's core value,
+for setup speed. Switching embedding models was out of scope with the floor
+already calibrated against this one.
+
+### Cloud — designed, not built
+
+Out of scope: the brief specifies local deployment. The path, for a client
+engineer picking this up: `db` → managed Postgres with pgvector; `api` →
+container host with the image unchanged; `web` → static host or the same
+container host; local model → either a GPU instance running Ollama, or
+`LLM_PROVIDER=claude` with a key. Ingestion becomes a scheduled job rather than
+a manual command. No application code changes; the provider interface and
+configuration layer already accommodate all of this.
+
+---
+
+## 11. What a client engineer should change first
+
+Ordered by value, not effort.
+
+1. **Streaming responses.** Largest perceived-quality gain available. The
+   provider interface already returns a generator, so this is a frontend change.
+2. **A labelled evaluation set.** Fifty question–source pairs would turn
+   grounded-answer rate from a compliance metric into a quality one, and would
+   let the BGE prefix question in §5 finally be settled with evidence.
+3. **Authentication.** Prerequisite for anything beyond an internal tool.
+4. **Scheduled ingestion.** Content-hash incremental refresh already exists; it
+   needs a scheduler, not new logic.
+5. **Re-examine embedding throughput** on non-virtualised hardware, to confirm
+   or kill the VNNI hypothesis in §10.
