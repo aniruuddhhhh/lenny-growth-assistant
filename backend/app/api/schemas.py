@@ -54,6 +54,10 @@ class MessageOut(BaseModel):
     token_count: int | None
     created_at: datetime
     citations: list[CitationOut] = []
+    # "markers"  -> the answer contains [n] markers pointing at these chunks; label them "Sources cited"
+    # "fallback" -> the model emitted no usable markers; these are the chunks it was given. Label "Sources consulted"
+    # None       -> no citations (user message, or an honest decline)
+    citations_source: str | None = None
 
     model_config = {"from_attributes": True}
 

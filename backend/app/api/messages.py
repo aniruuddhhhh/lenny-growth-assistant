@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.agent.base import LLMMessage
 from app.agent.prompt import DECLINE_TEXT, build_system_message
-from app.agent.router import get_provider
+from app.agent.router import effective_provider, get_provider
 from app.agent.tools import build_default_registry
 from app.api.deps import get_db
 from app.api.schemas import ChatResponse, MessageCreate, MessageList
@@ -109,8 +109,8 @@ def post_message(
     db.add(Message(session_id=session.id, role="user", content=question))
     db.commit()
 
-    provider_name = settings.llm_provider
-    model_name = settings.ollama_model if provider_name == "ollama" else settings.anthropic_model
+    provider_name = effective_provider()
+    model_name = settings.anthropic_model if provider_name == "claude" else settings.ollama_model
 
     # ---- retrieval + hard grounding short-circuit (SPEC.md section 7) ----
     # search_above_floor emits the canonical `retrieval.query` log line.

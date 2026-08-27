@@ -36,6 +36,7 @@ ERROR_CATALOG: dict[str, tuple[int, str]] = {
     "OLLAMA_UNAVAILABLE": (503, "Local model server is not reachable."),
     "MODEL_TIMEOUT": (504, "The model did not respond in time."),
     "CLOUD_KEY_MISSING": (503, "No ANTHROPIC_API_KEY configured for the cloud provider."),
+    "CLOUD_UNAVAILABLE": (503, "The cloud model provider is not reachable."),
     "DB_UNAVAILABLE": (503, "The database is not reachable."),
 }
 
@@ -58,8 +59,8 @@ def _request_id(request: Request) -> str | None:
 
 async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
     rid = _request_id(request)
-    log.info("model.error" if "MODEL" in exc.code or "OLLAMA" in exc.code else "api.error",
-             code=exc.code, detail=exc.detail)
+    is_model = any(tok in exc.code for tok in ("MODEL", "OLLAMA", "CLOUD"))
+    log.info("model.error" if is_model else "api.error", code=exc.code, detail=exc.detail)
     body = ErrorEnvelope(
         error=ErrorBody(code=exc.code, message=exc.message, detail=exc.detail, request_id=rid)
     )

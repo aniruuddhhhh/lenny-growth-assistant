@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     # ---- Cloud (optional) ----
     anthropic_api_key: str | None = None
     anthropic_model: str = "claude-sonnet-5"
+    cloud_timeout_s: int = 120
 
     # ---- Database ----
     database_url: str = "postgresql+psycopg://lenny:lenny@db:5432/lenny"

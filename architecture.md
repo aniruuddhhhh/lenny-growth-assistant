@@ -145,6 +145,26 @@ git clone/pull ──▶ parse ──▶ chunk ──▶ embed (CPU) ──▶ u
 **Default corpus is 25 episodes** (`INGEST_EPISODE_LIMIT`). `--limit 0` ingests
 the full ~303. See §10 for why the default is bounded.
 
+### Known duplicates in the source corpus
+
+The transcript repo ships **two near-duplicate episode pairs** — same body text,
+different frontmatter and directory name:
+
+| Pair | Relationship |
+|---|---|
+| `andy-raskin` / `andy-raskin_` | Identical title, guest, and YouTube URL; byte-identical transcript. A straight duplicate. |
+| `april-dunford` / `april-dunford-20` | Two genuinely different episodes (positioning vs. sales pitch), but the same transcript file was placed in both directories — the `-20` frontmatter is right, its body is wrong. |
+
+Ingestion does not deduplicate these (each has a distinct `episode_slug` and
+`content_hash`), so the corpus holds 94 duplicated chunk rows (35 + 59). The
+retrieval layer handles it instead: `search()` over-fetches `top_k × 3`
+candidates, drops content duplicates, and trims to `top_k`, so the model always
+sees `k` distinct passages (§5).
+
+A third pair, `benjamin-lauzier` / `benjamin-mann`, shares a **title** but has
+different bodies (the `benjamin-mann` directory carries Lauzier's title over a
+different interview). Content dedup correctly leaves both in play.
+
 ### Why fastembed rather than sentence-transformers
 
 `sentence-transformers` pulls in PyTorch, which pulls CUDA wheels — hundreds of
@@ -214,6 +234,34 @@ This scopes the primary metric precisely. **Grounded-answer rate measures
 compliance — every answer either cites or declines — not relevance.** It is
 honest and computable; it is not a quality guarantee.
 
+### Result deduplication
+
+The source corpus contains near-duplicate episode pairs (§4). A raw kNN can
+return the same passage two or three times under different episode slugs. So
+`search()` requests `top_k × 3` candidates, discards content duplicates
+(whitespace-normalised), and returns the first `top_k` distinct passages —
+re-ranked `1..k`. The model always sees `k` distinct sources.
+
+### Citation source labelling
+
+A citation is only a *citation* when the answer text points at it. The API
+distinguishes two cases (`MessageOut.citations_source`, derived on read):
+
+- **`markers`** — the answer contains `[n]` markers matching attached chunks.
+  Render as **"Sources cited"**.
+- **`fallback`** — the model produced no usable markers (common with the 3B
+  local model); the attached chunks are what it was *given*, not what it
+  pointed at. Render as **"Sources consulted"** — never call these citations.
+
+### Citation rendering — Phase 5 requirement (record now)
+
+The frontend must **group citations by episode, not by chunk**. A legitimate
+query can return all `k` chunks from one episode; rendering that title `k` times
+reads as a bug. Show each episode once, with its chunk count and top score,
+expandable to the individual excerpts. The `citations` array carries
+`episode_slug`, so grouping is a client-side concern — the API shape does not
+change.
+
 ### Known limitation: BGE query instruction prefix
 
 BGE retrieval models are trained with an instruction prefix on queries but not
@@ -230,7 +278,7 @@ dependence. Recorded as uncorrected degradation of unquantified size.
 
 ---
 
-## 6. Agent routing and the model toggle ⏳
+## 6. Agent routing and the model toggle ✅
 
 ### The requirement conflict
 
@@ -270,18 +318,41 @@ set of skills. Only the loop differs.
 **What this costs.** The local path does not get the Agent SDK's hooks,
 subagents, or session forking. On hardware where the local model is a 3B
 quantised model, those features would be unusable anyway. Predictability was
-worth more than feature parity.
+worth more than feature parity. The cloud path is deliberately thin too:
+`ClaudeAgentProvider` runs a single constrained `query()` turn over
+already-retrieved context, with every built-in tool (Bash, Read, Write, …)
+disallowed and `setting_sources=[]` so it never loads this repo's `CLAUDE.md`.
+Grounding still happens in the orchestrator before either provider is called.
+
+**No Node.js in the image.** SPEC.md §13 warned that the Python Agent SDK spawns
+the Claude Code CLI and would need Node installed. Verified 2026-08-27: modern
+`claude-agent-sdk` (0.2.x) bundles a native Claude Code binary in the
+linux/amd64 wheel — `pip install claude-agent-sdk` in `python:3.11-slim` is
+sufficient, no `nodejs` apt package. The Dockerfile is unchanged apart from the
+new pip dependency.
+
+**On the shared registry.** The `ToolRegistry` (`search_transcripts`) is passed
+to both providers' `run()`. The Ollama loop invokes it directly; the thin cloud
+turn does not lean on it (context is pre-retrieved), but the interface and the
+seam are shared — exposing the registry to the SDK as in-process MCP tools is a
+later change, not a rebuild.
 
 ### Toggle behaviour
 
-`LLM_PROVIDER=ollama|claude`, read at startup. Surfaced at `GET /api/config`,
-displayed as a badge in the interface, and recorded per session in the database.
+`LLM_PROVIDER=ollama|claude`, read at startup. Surfaced at `GET /api/config`
+(`provider` = configured, `effective_provider` = what actually answers,
+`fallback_active`, and a per-provider `available` + `detail` map), shown as a
+badge in the interface, and recorded per session in the database.
 
-**Fallback:** if `LLM_PROVIDER=claude` and no key is present, the application
-does not fail to start. `/api/config` reports the cloud provider as unavailable,
-the interface disables the toggle with an explanatory tooltip, and the local
-path continues to serve. **Degraded, never dead** — an evaluator who has no
-Anthropic key still gets a fully working product.
+**Fallback:** if `LLM_PROVIDER=claude` and no usable key is present, the
+application does not fail to start. `/api/config` reports `claude` unavailable
+with the reason, `effective_provider` becomes `ollama`, a `provider.fallback`
+warning is logged on each request, and the local path serves the answer.
+**Degraded, never dead** — an evaluator with no Anthropic key still gets a fully
+working product. A key that is present but *rejected* (bad key, API down) is a
+different case: `/api/config` shows `claude` available, and the failed call
+returns a structured `CLOUD_UNAVAILABLE` / `CLOUD_KEY_MISSING` 503 with the
+session preserved.
 
 ---
 
@@ -316,8 +387,10 @@ gets a healthy container restarted. Diagnostics must check everything.
 ```
 
 Codes: `EMPTY_CORPUS`, `NO_RELEVANT_CONTEXT`, `OLLAMA_UNAVAILABLE`,
-`MODEL_TIMEOUT`, `CLOUD_KEY_MISSING`, `DB_UNAVAILABLE`, `SESSION_NOT_FOUND`,
-`VALIDATION_ERROR`.
+`MODEL_TIMEOUT`, `CLOUD_KEY_MISSING`, `CLOUD_UNAVAILABLE`, `DB_UNAVAILABLE`,
+`SESSION_NOT_FOUND`, `VALIDATION_ERROR`. (`CLOUD_UNAVAILABLE` extends SPEC.md
+§6's list — a key that is present but rejected, or the Anthropic API being
+unreachable, is distinct from no key at all.)
 
 Every request and response body is a Pydantic model. `request_id` appears in
 both the envelope and every structured log line for that request, so a user

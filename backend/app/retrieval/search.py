@@ -3,6 +3,14 @@
 import time
 from dataclasses import dataclass
 
+# The source transcript repo ships two near-identical episode pairs
+# (andy-raskin / andy-raskin_, april-dunford / april-dunford-20 — different
+# frontmatter, byte-identical bodies), so a kNN hit can return the same passage
+# twice under different episode slugs, burning retrieval slots. We over-fetch by
+# this factor, drop content duplicates, and trim back to top_k. See
+# architecture.md section 4.
+_OVERFETCH_FACTOR = 3
+
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -58,23 +66,32 @@ def search(db: Session, query: str, top_k: int | None = None) -> list[RetrievedC
         select(Chunk, Transcript, distance.label("distance"))
         .join(Transcript, Chunk.transcript_id == Transcript.id)
         .order_by(distance)
-        .limit(top_k)
+        .limit(top_k * _OVERFETCH_FACTOR)
     ).all()
 
-    return [
-        RetrievedChunk(
-            rank=rank,
-            score=1.0 - float(distance_val),  # pgvector cosine_distance = 1 - cosine_similarity
-            chunk_id=str(chunk.id),
-            episode_slug=transcript.episode_slug,
-            title=transcript.title,
-            source_url=transcript.source_url,
-            source_path=transcript.source_path,
-            chunk_index=chunk.chunk_index,
-            content=chunk.content,
+    results: list[RetrievedChunk] = []
+    seen_content: set[str] = set()
+    for chunk, transcript, distance_val in rows:
+        key = " ".join(chunk.content.split())
+        if key in seen_content:
+            continue
+        seen_content.add(key)
+        results.append(
+            RetrievedChunk(
+                rank=len(results) + 1,
+                score=1.0 - float(distance_val),  # pgvector cosine_distance = 1 - cosine_similarity
+                chunk_id=str(chunk.id),
+                episode_slug=transcript.episode_slug,
+                title=transcript.title,
+                source_url=transcript.source_url,
+                source_path=transcript.source_path,
+                chunk_index=chunk.chunk_index,
+                content=chunk.content,
+            )
         )
-        for rank, (chunk, transcript, distance_val) in enumerate(rows, start=1)
-    ]
+        if len(results) == top_k:
+            break
+    return results
 
 
 def search_above_floor(db: Session, query: str, top_k: int | None = None) -> list[RetrievedChunk]:

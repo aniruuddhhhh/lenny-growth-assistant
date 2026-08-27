@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.api import health, messages, sessions
+from app.api import config, health, messages, sessions
 from app.errors import (
     AppError,
     ErrorBody,
@@ -23,6 +23,7 @@ log = structlog.get_logger()
 app = FastAPI(title="Lenny Growth Assistant API")
 
 app.include_router(health.router)
+app.include_router(config.router)
 app.include_router(sessions.router)
 app.include_router(messages.router)
 

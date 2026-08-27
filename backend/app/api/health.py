@@ -68,11 +68,13 @@ def _check_embeddings() -> dict:
 
 @router.get("/health/deep")
 def health_deep() -> dict:
+    cloud_ok, cloud_reason = cloud_available()
     components = {
         "db": _check_db(),
         "ollama": _check_ollama(),
         "embeddings": _check_embeddings(),
-        "cloud_llm": {"status": "available" if cloud_available() else "unavailable"},
+        "cloud_llm": {"status": "available" if cloud_ok else "unavailable", "detail": cloud_reason},
     }
-    overall = "ok" if all(c["status"] in ("ok", "skipped", "available") for c in components.values()) else "degraded"
+    healthy = {"ok", "skipped", "available", "unavailable"}
+    overall = "ok" if all(c["status"] in healthy for c in components.values()) else "degraded"
     return {"status": overall, "components": components}

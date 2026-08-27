@@ -5,28 +5,48 @@ Grounded conversational assistant over Lenny's Podcast transcripts. See
 
 ## Prerequisites
 
-- Docker Desktop with **Docker Compose v2.24.0 or newer**. `docker-compose.yml`
-  uses the `env_file: [{path, required: false}]` form so startup works with no
-  `.env` file at all; older Compose versions don't parse that form and fail
-  with a config error. Verified against Compose v5.1.4 (`docker compose
-  version`).
-- [Ollama](https://ollama.com) installed on the **host** (not in Docker), with
-  the local model pulled: `ollama pull qwen2.5:3b`
+1. **Docker Desktop with Docker Compose v2.24.0 or newer.** `docker-compose.yml`
+   uses the `env_file: [{path, required: false}]` form so startup works with no
+   `.env` file at all; older Compose versions don't parse that form and fail
+   with a config error. Check with `docker compose version`.
 
-**Ollama must accept connections from the container.** By default it only
-binds to `127.0.0.1` and will refuse the API container's requests.
+2. **[Ollama](https://ollama.com) installed on the host** (not in Docker), with
+   the demo model pulled:
 
-- **Windows (this project's dev machine):** set the host environment variable
-  and restart Ollama:
+   ```bash
+   ollama pull qwen2.5:3b
+   ```
 
-  ```powershell
-  setx OLLAMA_HOST 0.0.0.0
-  ```
+3. **Make Ollama listen on all interfaces.** Ollama binds to `127.0.0.1` by
+   default and will refuse connections from the API container. Set `OLLAMA_HOST`
+   to `0.0.0.0` on the host and restart Ollama:
 
-  Open a **new** terminal (`setx` doesn't affect the current one), then
-  restart Ollama so it picks up the variable.
+   - **Windows:**
+     ```powershell
+     setx OLLAMA_HOST 0.0.0.0
+     ```
+     Then quit Ollama from the system tray and relaunch it (a `setx` change is
+     not picked up by an already-running process, and not by the terminal that
+     ran it — open a new one).
 
-- **macOS/Linux:** `OLLAMA_HOST=0.0.0.0 ollama serve`
+   - **macOS / Linux:** run the server with the variable set —
+     ```bash
+     OLLAMA_HOST=0.0.0.0 ollama serve
+     ```
+     or set it persistently (`launchctl setenv` / a systemd override) and
+     restart the service.
+
+   **Verify Ollama is running** (from the host):
+
+   ```bash
+   curl http://localhost:11434/api/tags
+   ```
+
+   A JSON list including `qwen2.5:3b` means the server is up. Whether the
+   container can actually *reach* it (i.e. `OLLAMA_HOST` took effect) is
+   confirmed after startup by `curl http://localhost:8000/health/deep` — the
+   `ollama` component there reports `ok` only if the API container connected
+   successfully.
 
 ## Running
 
@@ -62,6 +82,31 @@ ingest the full corpus (~303 episodes) — see "Known limitations" below for
 how long that actually takes. Re-running skips episodes whose `content_hash`
 hasn't changed. First run downloads the embedding model into the `hfcache`
 volume — subsequent runs and restarts reuse it.
+
+## Trying it
+
+Run these from the **host** — the API port (`8000`) is published, and `curl` is
+not installed inside the container image, so `docker compose exec api curl ...`
+would fail. The interactive API docs are at http://localhost:8000/docs.
+
+```bash
+# component health (db, ollama, embeddings, cloud provider)
+curl http://localhost:8000/health/deep
+
+# which provider is active and which are available
+curl http://localhost:8000/api/config
+
+# start a session, then ask a grounded question
+SID=$(curl -s -X POST http://localhost:8000/api/sessions \
+  -H 'content-type: application/json' -d '{}' | python -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+
+curl -s -X POST http://localhost:8000/api/sessions/$SID/messages \
+  -H 'content-type: application/json' \
+  -d '{"content":"How did Snyk approach product-led growth?"}'
+```
+
+The response carries the assistant message, its citations (each resolving to a
+specific episode), and a `grounded` flag.
 
 ## Known limitations
 
@@ -136,9 +181,12 @@ labelled evaluation set, which this engagement did not have.
 
 ## Status
 
-Phases 0–3 complete: scaffold + compose + health (0), ingestion CLI (1),
-pgvector retrieval + citation assembly (2), and the `AgentProvider` interface
-with the local Ollama loop, shared tool registry, and the chat/session
-endpoints (3). A real question now returns a grounded answer with citations
-persisted to the database. See `SPEC.md` section 12 for the remaining phases
-(Claude Agent SDK provider, frontend, artifact viewer, Ship 30 skill).
+Phases 0–4 complete: scaffold + compose + health (0), ingestion CLI (1),
+pgvector retrieval + citation assembly with content dedup (2), the
+`AgentProvider` interface with the local Ollama loop, shared tool registry, and
+the chat/session endpoints (3), and the `ClaudeAgentProvider` cloud path via the
+Claude Agent SDK with the `LLM_PROVIDER` toggle surfaced at `/api/config` (4).
+A real question returns a grounded answer with citations persisted to the
+database; `docker compose up` with no `.env` runs the full local path with no
+keys. See `SPEC.md` section 12 for the remaining phases (frontend, artifact
+viewer, Ship 30 skill).
