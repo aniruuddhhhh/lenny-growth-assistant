@@ -23,7 +23,10 @@ class Settings(BaseSettings):
     # ---- Retrieval ----
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     retrieval_top_k: int = 6
-    retrieval_similarity_floor: float = 0.2  # cosine similarity; below this, treat as no match (SPEC.md §7)
+    # cosine similarity; below this → NO_RELEVANT_CONTEXT, no model call (SPEC.md §7).
+    # Calibrated 2026-08-27 with the BGE query prefix in place: off-topic ceiling
+    # 0.67, on-topic floor 0.71 — a ~0.04 margin. See README "Known limitations".
+    retrieval_similarity_floor: float = 0.70
     chunk_tokens: int = 500
     chunk_overlap: int = 75
 

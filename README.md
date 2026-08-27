@@ -103,8 +103,42 @@ unbounded one-time operation — extrapolating the measured ~28s/episode rate
 across all ~303 episodes puts it at roughly **2–2.5 hours**, not something to
 run inline before a demo.
 
+**The retrieval similarity floor has a thin calibration margin.**
+`RETRIEVAL_SIMILARITY_FLOOR` defaults to **0.70**. It was calibrated (2026-08-27)
+by measuring top-1 cosine similarity across five queries in each of three
+classes, with the BGE query-instruction prefix applied to queries:
+
+| Class | Top-1 range | Example |
+|---|---|---|
+| On-topic (covered) | 0.71 – 0.74 | "How should I approach a pricing change for our B2B SaaS product" |
+| Adjacent, uncovered | 0.63 – 0.73 | "What accounting software should a small nonprofit use" |
+| Off-topic | 0.54 – 0.67 | "How does compound interest work on a savings account" |
+
+The on-topic floor (0.71) sits only ~0.04 above the off-topic ceiling (0.67),
+and the adjacent-uncovered class straddles the line. A single global cosine
+threshold cannot cleanly separate these classes — full-sentence queries all
+regress toward the corpus centroid because the corpus is one genre (people
+talking conversationally about product and growth). 0.70 was chosen to keep
+**false passes near zero** (a fabricated-looking grounded answer is worse than
+a decline), at the cost of occasionally declining a genuinely-covered question
+that was phrased tersely or obliquely.
+
+**Workaround when the assistant wrongly declines:** rephrase the question more
+specifically — name the domain, the company stage, the metric. "pricing" alone
+may fall below the floor; "how to run a B2B SaaS pricing change" clears it.
+
+An earlier calibration (floor 0.60) was invalidated: its off-topic probes were
+short keyword fragments, which embed very differently from the natural-language
+questions users actually type. The BGE query prefix (see `architecture.md` §5)
+was added during this pass; it barely moved the bands, confirming fastembed's
+note that v1.5 has low prefix dependence. Settling this properly needs a
+labelled evaluation set, which this engagement did not have.
+
 ## Status
 
-Phase 0 (scaffold, compose, health endpoint), Phase 1 (ingestion CLI), and
-Phase 2 (retrieval + citation assembly) complete. See `SPEC.md` section 12
-for the remaining build phases.
+Phases 0–3 complete: scaffold + compose + health (0), ingestion CLI (1),
+pgvector retrieval + citation assembly (2), and the `AgentProvider` interface
+with the local Ollama loop, shared tool registry, and the chat/session
+endpoints (3). A real question now returns a grounded answer with citations
+persisted to the database. See `SPEC.md` section 12 for the remaining phases
+(Claude Agent SDK provider, frontend, artifact viewer, Ship 30 skill).

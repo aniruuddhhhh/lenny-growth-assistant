@@ -1,5 +1,6 @@
 """pgvector kNN search + citation assembly (SPEC.md section 7)."""
 
+import time
 from dataclasses import dataclass
 
 import structlog
@@ -50,7 +51,7 @@ def search(db: Session, query: str, top_k: int | None = None) -> list[RetrievedC
     if not total_chunks:
         raise EmptyCorpusError("chunks table is empty — run `python -m app.ingest` first")
 
-    [query_vector] = embed_mod.embed_texts([query], settings.embedding_model, EMBED_CACHE_DIR)
+    query_vector = embed_mod.embed_query(query, settings.embedding_model, EMBED_CACHE_DIR)
 
     distance = Chunk.embedding.cosine_distance(query_vector)
     rows = db.execute(
@@ -60,7 +61,7 @@ def search(db: Session, query: str, top_k: int | None = None) -> list[RetrievedC
         .limit(top_k)
     ).all()
 
-    results = [
+    return [
         RetrievedChunk(
             rank=rank,
             score=1.0 - float(distance_val),  # pgvector cosine_distance = 1 - cosine_similarity
@@ -75,19 +76,29 @@ def search(db: Session, query: str, top_k: int | None = None) -> list[RetrievedC
         for rank, (chunk, transcript, distance_val) in enumerate(rows, start=1)
     ]
 
-    log.info(
-        "retrieval.query",
-        query=query,
-        k=top_k,
-        top_score=results[0].score if results else None,
-        n_results=len(results),
-    )
-    return results
-
 
 def search_above_floor(db: Session, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
     """search() filtered to RETRIEVAL_SIMILARITY_FLOOR — the hard rule from
     SPEC.md section 7: nothing above the floor means the assistant must not
     answer from general knowledge. Callers should check for an empty return
-    and short-circuit before calling the model (len(chunks) == 0 check)."""
-    return [r for r in search(db, query, top_k) if r.score >= settings.retrieval_similarity_floor]
+    and short-circuit before calling the model (len(chunks) == 0 check).
+
+    This is the single `retrieval.query` log site for the request path
+    (architecture.md section 9): it carries `passed_floor` and `latency_ms`,
+    which the bare `search()` cannot know about.
+    """
+    started = time.perf_counter()
+    hits = search(db, query, top_k)
+    kept = [r for r in hits if r.score >= settings.retrieval_similarity_floor]
+    log.info(
+        "retrieval.query",
+        query=query,
+        k=top_k or settings.retrieval_top_k,
+        top_score=hits[0].score if hits else None,
+        n_results=len(kept),
+        n_before_floor=len(hits),
+        floor=settings.retrieval_similarity_floor,
+        passed_floor=bool(kept),
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+    return kept
