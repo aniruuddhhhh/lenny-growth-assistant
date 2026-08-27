@@ -54,14 +54,57 @@ Runs migrations automatically, then clones/pulls the transcript repo and
 embeds it (CPU-only, `fastembed`, `BAAI/bge-small-en-v1.5`):
 
 ```bash
-docker compose exec api python -m app.ingest --limit 50
+docker compose exec api python -m app.ingest --limit 25
 ```
 
-`--limit` defaults to `INGEST_EPISODE_LIMIT` (50). Re-running skips episodes
-whose `content_hash` hasn't changed. First run downloads the embedding model
-into the `hfcache` volume — subsequent runs and restarts reuse it.
+`--limit` defaults to `INGEST_EPISODE_LIMIT` (**25**). Pass `--limit 0` to
+ingest the full corpus (~303 episodes) — see "Known limitations" below for
+how long that actually takes. Re-running skips episodes whose `content_hash`
+hasn't changed. First run downloads the embedding model into the `hfcache`
+volume — subsequent runs and restarts reuse it.
+
+## Known limitations
+
+**Ingestion throughput is CPU-embedding-bound, not I/O- or DB-bound.**
+Measured on the documented dev machine (12 logical cores visible to the
+container): embedding a batch of 47 real transcript chunks (mean 413 tokens,
+chunk budget 500) took **~33s** — essentially the sum of each chunk's solo
+cost (a single ~488-token chunk alone took 0.77s; 47 of them took 32.75s,
+i.e. batching produced no measurable speedup at this chunk length). The
+50-episode Phase 1 ingest run averaged **~28s/episode** end to end
+(23m9s / 50 episodes), of which chunking and DB writes were negligible
+(under 1s/episode combined) — the entire cost sits in the embedding call
+itself.
+
+Two specific things were ruled out during Phase 1's investigation:
+- **Not a per-chunk-call or per-chunk-commit bug.** `embed_texts()` already
+  batches the full episode's chunk list into one `model.embed()` call, and
+  `db.commit()` already runs once per episode, not once per chunk.
+- **Not thread starvation.** `nproc`/`os.cpu_count()` both report 12 inside
+  the container, and explicitly pinning ONNX Runtime's thread count (6 vs 12
+  vs default-auto) made no measurable difference (31–36s across all three).
+
+**Unconfirmed hypothesis:** the model fastembed loads for
+`BAAI/bge-small-en-v1.5` is the int8-quantized `qdrant/bge-small-en-v1.5-onnx-q`
+variant — the only variant registered under that name in fastembed's model
+list, so there's no fp32 build to A/B against directly. Quantized int8 ONNX
+kernels get their speed advantage from VNNI CPU instructions; if those
+aren't reliably exposed through Docker Desktop's virtualization layer, ONNX
+Runtime can fall back to a slower emulated int8 path, which would make the
+"optimized" quantized model slower than plain fp32 here. This has **not**
+been confirmed — there was no way to test fp32 bge-small directly through
+fastembed's registry — and should be treated as an open question, not a
+diagnosis, if picked back up later.
+
+**Practical consequence:** `INGEST_EPISODE_LIMIT` defaults to 25 (not 50) so
+a fresh-clone ingest stays close to the PRD's 15-minute operational budget
+(see `PRD.md` section 1.2). A full-corpus ingest (`--limit 0`) is a separate,
+unbounded one-time operation — extrapolating the measured ~28s/episode rate
+across all ~303 episodes puts it at roughly **2–2.5 hours**, not something to
+run inline before a demo.
 
 ## Status
 
-Phase 0 (scaffold, compose, health endpoint) and Phase 1 (ingestion CLI)
-complete. See `SPEC.md` section 12 for the remaining build phases.
+Phase 0 (scaffold, compose, health endpoint), Phase 1 (ingestion CLI), and
+Phase 2 (retrieval + citation assembly) complete. See `SPEC.md` section 12
+for the remaining build phases.

@@ -1,0 +1,93 @@
+"""pgvector kNN search + citation assembly (SPEC.md section 7)."""
+
+from dataclasses import dataclass
+
+import structlog
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db.models import Chunk, Transcript
+from app.ingest import embed as embed_mod
+from app.ingest.embed import EMBED_CACHE_DIR
+
+log = structlog.get_logger()
+
+
+class EmptyCorpusError(Exception):
+    """`chunks` has zero rows — ingestion has never run.
+
+    Distinct from a query that legitimately finds nothing above the
+    similarity floor (see SPEC.md section 10's resilience table): this means
+    there is no corpus to search at all, not that the topic isn't covered.
+    """
+
+
+@dataclass
+class RetrievedChunk:
+    rank: int
+    score: float  # cosine similarity in [-1, 1]; 1.0 = identical. Higher is better.
+    chunk_id: str
+    episode_slug: str
+    title: str
+    source_url: str | None
+    source_path: str | None
+    chunk_index: int
+    content: str
+
+
+def search(db: Session, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
+    """Embed `query`, run pgvector kNN over `chunks`, and assemble citation-shaped
+    results with resolved episode metadata joined in.
+
+    Raises EmptyCorpusError before ever issuing the kNN query if the corpus is
+    empty — a `SELECT count(*)` is cheap and avoids running a real query
+    against an empty HNSW index just to get an empty result back.
+    """
+    top_k = top_k or settings.retrieval_top_k
+
+    total_chunks = db.scalar(select(func.count()).select_from(Chunk))
+    if not total_chunks:
+        raise EmptyCorpusError("chunks table is empty — run `python -m app.ingest` first")
+
+    [query_vector] = embed_mod.embed_texts([query], settings.embedding_model, EMBED_CACHE_DIR)
+
+    distance = Chunk.embedding.cosine_distance(query_vector)
+    rows = db.execute(
+        select(Chunk, Transcript, distance.label("distance"))
+        .join(Transcript, Chunk.transcript_id == Transcript.id)
+        .order_by(distance)
+        .limit(top_k)
+    ).all()
+
+    results = [
+        RetrievedChunk(
+            rank=rank,
+            score=1.0 - float(distance_val),  # pgvector cosine_distance = 1 - cosine_similarity
+            chunk_id=str(chunk.id),
+            episode_slug=transcript.episode_slug,
+            title=transcript.title,
+            source_url=transcript.source_url,
+            source_path=transcript.source_path,
+            chunk_index=chunk.chunk_index,
+            content=chunk.content,
+        )
+        for rank, (chunk, transcript, distance_val) in enumerate(rows, start=1)
+    ]
+
+    log.info(
+        "retrieval.query",
+        query=query,
+        k=top_k,
+        top_score=results[0].score if results else None,
+        n_results=len(results),
+    )
+    return results
+
+
+def search_above_floor(db: Session, query: str, top_k: int | None = None) -> list[RetrievedChunk]:
+    """search() filtered to RETRIEVAL_SIMILARITY_FLOOR — the hard rule from
+    SPEC.md section 7: nothing above the floor means the assistant must not
+    answer from general knowledge. Callers should check for an empty return
+    and short-circuit before calling the model (len(chunks) == 0 check)."""
+    return [r for r in search(db, query, top_k) if r.score >= settings.retrieval_similarity_floor]

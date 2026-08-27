@@ -59,7 +59,15 @@ manual baseline of roughly 2 hours (find episodes → skim → outline → draft
 
 **Operational.**
 - Fresh clone → first grounded answer in **under 15 minutes** on a documented
-  machine, following the README only.
+  machine, following the README only. This metric is scoped to the **default**
+  ingest (`INGEST_EPISODE_LIMIT=25`, ~11–12 min measured embed time on the
+  documented machine) plus compose build/startup and one query — it does not
+  cover a full-corpus ingest.
+- **Full-corpus ingestion** (`--limit 0`, ~303 episodes) is a separate,
+  unbounded one-time operation, not counted against the 15-minute budget.
+  Measured throughput extrapolates to roughly 2–2.5 hours; see README "Known
+  limitations" for the profiling this is based on and the open question about
+  its cause.
 - p95 chat latency under **20 s** on the local 3B model; under 8 s on cloud.
 
 ### 1.3 Assumptions
@@ -99,7 +107,7 @@ would be the first thing to re-check in a follow-up conversation.
 |---|---|
 | Authentication and multi-tenancy | Follows A2. Roughly a day of work that demonstrates nothing the brief grades. Documented as the first thing to add before real deployment. |
 | Token streaming | Better UX, but not a grading criterion, and the loading-state design already communicates progress. Deferred, not forgotten — the provider interface returns a generator so streaming is a frontend change only. |
-| Full-corpus ingestion | Default is 50 episodes. Keeps a fresh-clone ingest under ~2 minutes so the evaluator is not blocked. `--limit` removes the cap; the pipeline is unchanged at full scale. |
+| Full-corpus ingestion | Default is 25 episodes (~11–12 min measured, revised down from an original 50/~2 min assumption once Phase 1 measured actual CPU embed throughput — see README "Known limitations"). `--limit 0` ingests the full ~303-episode corpus; the pipeline is unchanged at full scale, just slower. |
 | Cross-encoder reranking | Marginal gain at k=6, and it would compete for the 4 GB of VRAM the local model needs. |
 | Artifact editing and version history | The viewer is read-only. Editing is a product surface the brief did not ask for. |
 | Cloud deployment | The brief specifies local deployment. Compose is the deliverable; a cloud topology is sketched in `architecture.md` but not built. |

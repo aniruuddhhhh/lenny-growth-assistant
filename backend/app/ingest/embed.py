@@ -1,6 +1,8 @@
 from fastembed import TextEmbedding
 from tokenizers import Tokenizer
 
+EMBED_CACHE_DIR = "/root/.cache/huggingface/fastembed"
+
 _model: TextEmbedding | None = None
 _tokenizer_cache: dict[str, Tokenizer] = {}
 

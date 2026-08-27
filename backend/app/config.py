@@ -23,12 +23,13 @@ class Settings(BaseSettings):
     # ---- Retrieval ----
     embedding_model: str = "BAAI/bge-small-en-v1.5"
     retrieval_top_k: int = 6
+    retrieval_similarity_floor: float = 0.2  # cosine similarity; below this, treat as no match (SPEC.md §7)
     chunk_tokens: int = 500
     chunk_overlap: int = 75
 
     # ---- Ingestion ----
     transcript_repo: str = "https://github.com/ChatPRD/lennys-podcast-transcripts"
-    ingest_episode_limit: int = 50
+    ingest_episode_limit: int = 25  # 0 = full corpus via `--limit 0`; see README "Known limitations"
 
     # ---- Ops ----
     log_level: str = "INFO"

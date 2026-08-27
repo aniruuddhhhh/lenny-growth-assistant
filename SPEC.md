@@ -224,12 +224,16 @@ ANTHROPIC_MODEL=claude-sonnet-5   # verify against Anthropic's models doc at Pha
 # ---- Retrieval ----
 EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
 RETRIEVAL_TOP_K=6
+RETRIEVAL_SIMILARITY_FLOOR=0.2    # cosine similarity; below this, no-answer path (section 7)
 CHUNK_TOKENS=500
 CHUNK_OVERLAP=75
 
 # ---- Ingestion ----
 TRANSCRIPT_REPO=https://github.com/ChatPRD/lennys-podcast-transcripts
-INGEST_EPISODE_LIMIT=50
+INGEST_EPISODE_LIMIT=25          # --limit 0 = full corpus. Changed from the original 50 after
+                                  # Phase 1 measured ~28s/episode CPU embed time — see README
+                                  # "Known limitations" for the profiling and PRD.md section 1.2
+                                  # for the corrected operational metric.
 
 # ---- Ops ----
 LOG_LEVEL=INFO
@@ -310,7 +314,14 @@ re-ingest skips unchanged files, re-embeds changed ones.
 ```
 
 Codes to define: `OLLAMA_UNAVAILABLE`, `MODEL_TIMEOUT`, `NO_RELEVANT_CONTEXT`,
-`DB_UNAVAILABLE`, `CLOUD_KEY_MISSING`, `SESSION_NOT_FOUND`, `VALIDATION_ERROR`.
+`EMPTY_CORPUS`, `DB_UNAVAILABLE`, `CLOUD_KEY_MISSING`, `SESSION_NOT_FOUND`,
+`VALIDATION_ERROR`.
+
+`EMPTY_CORPUS` is distinct from `NO_RELEVANT_CONTEXT`: the former means
+`chunks` has zero rows (ingestion never ran), the latter means retrieval ran
+against a real corpus and nothing cleared the similarity floor for this
+specific query. Same no-model-call behavior, different message — see section
+10's resilience table.
 
 Pydantic models for every request and response body. No bare dicts.
 
@@ -421,7 +432,8 @@ they map 1:1 to the failure classes §5 names:
 | Ollama not running | 503 + `OLLAMA_UNAVAILABLE`, UI shows actionable banner with the `ollama serve` fix |
 | `ANTHROPIC_API_KEY` missing | Cloud provider marked unavailable in `/api/config`; UI toggle disabled with tooltip; app still fully works |
 | Model timeout | 504 + partial-response note, session preserved |
-| Empty retrieval | Honest no-answer, no model call, no hallucination |
+| Empty retrieval (corpus ingested, no chunk clears the similarity floor for this query) | Honest no-answer, no model call, no hallucination |
+| Empty corpus (`chunks` table has zero rows — ingestion never run) | Same no-answer path as empty retrieval, but the message says to run `python -m app.ingest` rather than implying the topic isn't covered. Detected with one cheap `SELECT count(*)` check before the kNN query, not by waiting on a slow query against an empty index. |
 | DB down | `/health/deep` reports it; chat returns 503; frontend doesn't white-screen |
 
 ---

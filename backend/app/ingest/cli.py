@@ -21,7 +21,7 @@ log = structlog.get_logger()
 _FRONTMATTER = re.compile(r"^---\n(?P<yaml>.*?)\n---\n(?P<body>.*)$", re.DOTALL)
 
 CACHE_DIR = Path("/app/data")
-EMBED_CACHE_DIR = "/root/.cache/huggingface/fastembed"
+EMBED_CACHE_DIR = embed_mod.EMBED_CACHE_DIR  # re-exported for backward compatibility
 
 
 def _run_migrations() -> None:
@@ -46,7 +46,11 @@ def ingest(limit: int) -> None:
 
     repo_dir = sync_repo(settings.transcript_repo, CACHE_DIR)
     episode_dirs = sorted((repo_dir / "episodes").iterdir())
-    episode_dirs = [d for d in episode_dirs if (d / "transcript.md").exists()][:limit]
+    episode_dirs = [d for d in episode_dirs if (d / "transcript.md").exists()]
+    if limit > 0:
+        episode_dirs = episode_dirs[:limit]
+    # limit == 0 means "no cap" — full corpus. Do NOT use episode_dirs[:0], which
+    # would silently ingest zero episodes instead.
 
     total_chunks = 0
     skipped = 0
@@ -131,8 +135,15 @@ def ingest(limit: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ingest Lenny's Podcast transcripts")
-    parser.add_argument("--limit", type=int, default=settings.ingest_episode_limit)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=settings.ingest_episode_limit,
+        help="Max episodes to ingest. 0 = full corpus (no cap). Default: %(default)s.",
+    )
     args = parser.parse_args()
+    if args.limit < 0:
+        parser.error("--limit must be >= 0 (0 means full corpus)")
     ingest(args.limit)
 
 
