@@ -48,7 +48,13 @@ def ingest(limit: int) -> None:
     episode_dirs = sorted((repo_dir / "episodes").iterdir())
     episode_dirs = [d for d in episode_dirs if (d / "transcript.md").exists()]
     if limit > 0:
-        episode_dirs = episode_dirs[:limit]
+        # Stride-sample the alphabetically sorted list — every ⌊total/limit⌋th
+        # episode — so a capped corpus still spans A–Z. Taking the first `limit`
+        # slugs instead confines the corpus to A–C, and a question about any
+        # later-alphabet guest gets a correct-but-useless decline that reads as
+        # the product failing. Scope decision, see architecture.md §4 / README.
+        stride = max(1, len(episode_dirs) // limit)
+        episode_dirs = episode_dirs[::stride][:limit]
     # limit == 0 means "no cap" — full corpus. Do NOT use episode_dirs[:0], which
     # would silently ingest zero episodes instead.
 

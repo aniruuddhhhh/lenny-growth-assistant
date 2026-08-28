@@ -83,6 +83,24 @@ how long that actually takes. Re-running skips episodes whose `content_hash`
 hasn't changed. First run downloads the embedding model into the `hfcache`
 volume — subsequent runs and restarts reuse it.
 
+**Capped-corpus selection is stride-sampled (scope decision, not a default).**
+`--limit N` takes every ⌊total/N⌋th episode from the alphabetically sorted list,
+not the first `N`. Taking the first `N` confined the demo corpus to slugs A–C,
+so questions about any later-alphabet guest returned a correct-but-useless
+"not covered" decline. Striding spans A–Z on the same budget and stays fully
+deterministic. `--limit 0` ingests everything and is unaffected. See
+`architecture.md` §4.
+
+Ingestion only upserts the episodes in the current selection — it never deletes
+transcripts that were ingested by a previous run with different parameters. To
+re-ingest from a clean slate (e.g. after changing `--limit` or the selection
+logic), drop the database volume first:
+
+```bash
+docker compose down -v && docker compose up -d
+docker compose exec api python -m app.ingest --limit 25
+```
+
 ## Trying it
 
 Run these from the **host** — the API port (`8000`) is published, and `curl` is

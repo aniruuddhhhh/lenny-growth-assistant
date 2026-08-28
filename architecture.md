@@ -145,6 +145,24 @@ git clone/pull ──▶ parse ──▶ chunk ──▶ embed (CPU) ──▶ u
 **Default corpus is 25 episodes** (`INGEST_EPISODE_LIMIT`). `--limit 0` ingests
 the full ~303. See §10 for why the default is bounded.
 
+### Capped-corpus selection is stride-sampled, not the first N — scope decision
+
+`--limit N` does **not** take the first `N` episodes of the alphabetically
+sorted list. That confined the corpus to slugs A–C (the 25-episode run ended at
+`camille-ricketts`), so every question about a well-known guest later in the
+alphabet returned a *correct* `NO_RELEVANT_CONTEXT` decline that an evaluator
+reads as the product failing.
+
+Selection instead **strides** the sorted list: `stride = ⌊total / N⌋`, then take
+`episode_dirs[::stride][:N]`. On the same budget the corpus spans A–Z. It stays
+fully deterministic (same sorted input, same output) and involves no editorial
+curation of which episodes are "important" — the only input is the alphabetical
+order already there. `--limit 0` (full corpus) is unaffected.
+
+This is a **scope decision to keep a bounded demo corpus representative**, not a
+product default — a production ingest would take everything (`--limit 0`) and
+the question would not arise.
+
 ### Known duplicates in the source corpus
 
 The transcript repo ships **two near-duplicate episode pairs** — same body text,
