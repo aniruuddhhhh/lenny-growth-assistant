@@ -5,9 +5,11 @@ import uuid
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import config, health, messages, sessions
+from app.config import settings
 from app.errors import (
     AppError,
     ErrorBody,
@@ -21,6 +23,16 @@ configure_logging()
 log = structlog.get_logger()
 
 app = FastAPI(title="Lenny Growth Assistant API")
+
+# The chat UI (Phase 5) is a separate origin (Next.js dev server on :3000) that
+# calls this API directly from the browser. Without CORS every fetch is blocked.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+    expose_headers=["x-request-id"],
+)
 
 app.include_router(health.router)
 app.include_router(config.router)

@@ -33,6 +33,7 @@ services:
     build: ./frontend
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
+      WATCHPACK_POLLING: "true"   # Next.js hot reload in Docker on Windows/WSL needs polling (SPEC.md §13)
     ports: ["3000:3000"]
     depends_on: [api]
 

@@ -28,8 +28,10 @@ def _citations_for(db: Session, message_id) -> list[CitationOut]:
             chunk_id=chunk.id,
             episode_slug=transcript.episode_slug,
             title=transcript.title,
+            guest=transcript.guest,
             source_url=transcript.source_url,
             chunk_index=chunk.chunk_index,
+            content=chunk.content,
         )
         for cit, chunk, transcript in rows
     ]

@@ -39,5 +39,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "json"
 
+    # ---- Frontend ----
+    # Browser origins allowed to call the API directly (the Next.js dev server).
+    # Comma-separated. The chat UI (Phase 5) runs at :3000 and calls :8000.
+    cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_allow_origins.split(",") if o.strip()]
+
 
 settings = Settings()

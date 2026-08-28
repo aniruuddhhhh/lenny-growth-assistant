@@ -39,8 +39,10 @@ class CitationOut(BaseModel):
     chunk_id: UUID
     episode_slug: str
     title: str
+    guest: str | None
     source_url: str | None
     chunk_index: int
+    content: str  # the passage excerpt — the UI shows this when a citation group is expanded
 
 
 class MessageOut(BaseModel):

@@ -108,6 +108,24 @@ curl -s -X POST http://localhost:8000/api/sessions/$SID/messages \
 The response carries the assistant message, its citations (each resolving to a
 specific episode), and a `grounded` flag.
 
+## Using the chat UI
+
+Open http://localhost:3000. Start a new chat from the rail, ask a question, and
+the answer renders with its sources grouped by episode — **Sources cited** when
+the model emitted inline `[n]` markers, **Sources consulted** when it did not
+(the common case for the local 3B model). Expand a group to read the exact
+passages. The provider badge at the bottom of the rail shows which model is
+answering and its health.
+
+The UI is a separate origin (the Next.js dev server on `:3000`) that calls the
+API directly from the browser, so the API allows that origin via CORS.
+`CORS_ALLOW_ORIGINS` (comma-separated, default
+`http://localhost:3000,http://127.0.0.1:3000`) controls this — change it only if
+you serve the frontend from a different host or port.
+
+If Ollama isn't reachable or the corpus is empty, the UI says so in place and
+names the command to fix it rather than showing a generic error.
+
 ## Known limitations
 
 **Ingestion throughput is CPU-embedding-bound, not I/O- or DB-bound.**
@@ -181,12 +199,15 @@ labelled evaluation set, which this engagement did not have.
 
 ## Status
 
-Phases 0–4 complete: scaffold + compose + health (0), ingestion CLI (1),
+Phases 0–5 complete: scaffold + compose + health (0), ingestion CLI (1),
 pgvector retrieval + citation assembly with content dedup (2), the
 `AgentProvider` interface with the local Ollama loop, shared tool registry, and
-the chat/session endpoints (3), and the `ClaudeAgentProvider` cloud path via the
-Claude Agent SDK with the `LLM_PROVIDER` toggle surfaced at `/api/config` (4).
+the chat/session endpoints (3), the `ClaudeAgentProvider` cloud path via the
+Claude Agent SDK with the `LLM_PROVIDER` toggle surfaced at `/api/config` (4),
+and the chat frontend — multi-turn conversation, citations grouped by episode
+with the cited/consulted distinction, session rail, provider badge, and the
+honest-decline / empty-corpus / Ollama-unavailable / timeout states (5).
 A real question returns a grounded answer with citations persisted to the
 database; `docker compose up` with no `.env` runs the full local path with no
-keys. See `SPEC.md` section 12 for the remaining phases (frontend, artifact
-viewer, Ship 30 skill).
+keys. See `SPEC.md` section 12 for the remaining phases (artifact viewer,
+Ship 30 skill).
