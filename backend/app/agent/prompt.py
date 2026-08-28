@@ -29,6 +29,14 @@ the excerpt numbers. Multiple markers are fine: [1][3].
 - Be concise and concrete. Prefer what operators actually did over generic advice.
 - Do not invent episode names, guests, numbers, or quotes that are not in the excerpts."""
 
+_ARTIFACT_HINT = """
+
+If the user asks for a document, summary, one-pager, draft, checklist, or a small \
+self-contained interactive page, call the `emit_artifact` tool with the full content \
+(type "markdown" for prose, "html" for a standalone page) and then give a one-line \
+reply telling them it's ready to open. Still ground the artifact's content in the \
+excerpts and cite with [n] markers where it makes claims."""
+
 
 def format_excerpts(chunks: list[RetrievedChunk]) -> str:
     lines = []
@@ -38,5 +46,8 @@ def format_excerpts(chunks: list[RetrievedChunk]) -> str:
     return "\n\n".join(lines)
 
 
-def build_system_message(chunks: list[RetrievedChunk]) -> str:
-    return f"{SYSTEM_PROMPT}\n\nExcerpts:\n\n{format_excerpts(chunks)}"
+def build_system_message(
+    chunks: list[RetrievedChunk], *, artifacts_enabled: bool = False
+) -> str:
+    base = SYSTEM_PROMPT + (_ARTIFACT_HINT if artifacts_enabled else "")
+    return f"{base}\n\nExcerpts:\n\n{format_excerpts(chunks)}"

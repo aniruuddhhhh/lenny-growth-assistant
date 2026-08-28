@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import CitationOut, MessageOut
-from app.db.models import Chunk, Citation, Message, Transcript
+from app.db.models import Artifact, Chunk, Citation, Message, Transcript
 
 _MARKER_RE = re.compile(r"\[(\d{1,2})\]")
 
@@ -54,4 +54,10 @@ def message_to_out(db: Session, message: Message) -> MessageOut:
     out = MessageOut.model_validate(message)
     out.citations = _citations_for(db, message.id)
     out.citations_source = _citations_source(out.content, out.citations)
+    out.artifact_id = db.scalar(
+        select(Artifact.id)
+        .where(Artifact.message_id == message.id)
+        .order_by(Artifact.created_at)
+        .limit(1)
+    )
     return out

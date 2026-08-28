@@ -29,7 +29,7 @@ from app.api.deps import get_db
 from app.api.schemas import ChatResponse, MessageCreate, MessageList
 from app.api.serialize import message_to_out
 from app.config import settings
-from app.db.models import ChatSession, Citation, Message
+from app.db.models import Artifact, ChatSession, Citation, Message
 from app.errors import AppError
 from app.retrieval import search as search_mod
 
@@ -130,9 +130,14 @@ def post_message(
 
     # ---- grounded answer via the configured provider ----
     provider = get_provider()
-    registry = build_default_registry(db)
+    registry = build_default_registry(db, session.id)
     llm_messages = [
-        LLMMessage(role="system", content=build_system_message(chunks)),
+        LLMMessage(
+            role="system",
+            content=build_system_message(
+                chunks, artifacts_enabled="emit_artifact" in registry
+            ),
+        ),
         *history,
         LLMMessage(role="user", content=question),
     ]
@@ -158,6 +163,16 @@ def post_message(
         latency_ms=result.latency_ms, token_count=result.completion_tokens,
         citations=citation_tuples,
     )
+
+    # ---- link any artifact the turn emitted to this message (SPEC.md §6) ----
+    if registry.artifacts_emitted:
+        ids = [UUID(a) for a in registry.artifacts_emitted]
+        for art in db.scalars(select(Artifact).where(Artifact.id.in_(ids))).all():
+            art.message_id = msg.id
+        db.commit()
+        db.refresh(msg)
+        log.info("artifact.render", session_id=str(session_id), message_id=str(msg.id), count=len(ids))
+
     log.info(
         "chat.answer",
         session_id=str(session_id),
@@ -166,5 +181,6 @@ def post_message(
         citations_source=citations_source,
         tool_calls=result.tool_calls_made,
         latency_ms=result.latency_ms,
+        artifacts=len(registry.artifacts_emitted),
     )
     return ChatResponse(message=message_to_out(db, msg), grounded=True)

@@ -36,6 +36,10 @@ class Tool:
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
+        # Ids of artifacts emitted via `emit_artifact` during the current turn.
+        # The orchestrator reads this after `provider.run()` and links them to
+        # the assistant message it persists.
+        self.artifacts_emitted: list[str] = []
 
     def register(self, tool: Tool) -> None:
         if tool.name in self._tools:
@@ -100,7 +104,25 @@ def _search_transcripts_handler(db: Session) -> Callable[..., str]:
     return handler
 
 
-def build_default_registry(db: Session) -> ToolRegistry:
+def _emit_artifact_handler(db: Session, session_id, reg: "ToolRegistry") -> Callable[..., str]:
+    def handler(type: str, content: str, title: str | None = None) -> str:
+        from app.skills.artifact import create_artifact
+
+        try:
+            art = create_artifact(
+                db, session_id=session_id, type=type, title=title, content=content
+            )
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
+        reg.artifacts_emitted.append(str(art.id))
+        return json.dumps(
+            {"artifact_id": str(art.id), "type": art.type, "title": art.title, "status": "created"}
+        )
+
+    return handler
+
+
+def build_default_registry(db: Session, session_id=None) -> ToolRegistry:
     reg = ToolRegistry()
     reg.register(
         Tool(
@@ -125,4 +147,38 @@ def build_default_registry(db: Session) -> ToolRegistry:
             handler=_search_transcripts_handler(db),
         )
     )
+    if session_id is not None:
+        reg.register(
+            Tool(
+                name="emit_artifact",
+                description=(
+                    "Create a standalone document the user can open beside the chat: "
+                    "a longer written piece ('markdown') or a self-contained interactive "
+                    "page ('html'). Use this when the user asks for a summary, a draft, a "
+                    "one-pager, a checklist, or a small interactive demo — not for a normal "
+                    "conversational reply. HTML runs in a locked-down sandbox with no network "
+                    "access. Returns the artifact id."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "type": {
+                            "type": "string",
+                            "enum": ["markdown", "html"],
+                            "description": "'markdown' for prose, 'html' for a self-contained page.",
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": (
+                                "The full artifact body. For 'html', a complete document "
+                                "(<!doctype html> … </html>); inline CSS/JS only, no external URLs."
+                            ),
+                        },
+                        "title": {"type": "string", "description": "Short human-readable title."},
+                    },
+                    "required": ["type", "content"],
+                },
+                handler=_emit_artifact_handler(db, session_id, reg),
+            )
+        )
     return reg

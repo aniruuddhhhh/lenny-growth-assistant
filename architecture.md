@@ -374,7 +374,7 @@ session preserved.
 
 ---
 
-## 7. API surface ⏳
+## 7. API surface ✅ (artifacts endpoint landed in Phase 6)
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -406,9 +406,10 @@ gets a healthy container restarted. Diagnostics must check everything.
 
 Codes: `EMPTY_CORPUS`, `NO_RELEVANT_CONTEXT`, `OLLAMA_UNAVAILABLE`,
 `MODEL_TIMEOUT`, `CLOUD_KEY_MISSING`, `CLOUD_UNAVAILABLE`, `DB_UNAVAILABLE`,
-`SESSION_NOT_FOUND`, `VALIDATION_ERROR`. (`CLOUD_UNAVAILABLE` extends SPEC.md
-§6's list — a key that is present but rejected, or the Anthropic API being
-unreachable, is distinct from no key at all.)
+`SESSION_NOT_FOUND`, `ARTIFACT_NOT_FOUND`, `VALIDATION_ERROR`.
+(`CLOUD_UNAVAILABLE` extends SPEC.md §6's list — a key that is present but
+rejected, or the Anthropic API being unreachable, is distinct from no key at
+all. `ARTIFACT_NOT_FOUND` was added in Phase 6.)
 
 Every request and response body is a Pydantic model. `request_id` appears in
 both the envelope and every structured log line for that request, so a user
@@ -416,7 +417,7 @@ reporting an error hands you the key to its full trace.
 
 ---
 
-## 8. Security ⏳
+## 8. Security ✅ (artifact viewer built in Phase 6)
 
 ### Generated HTML is untrusted
 

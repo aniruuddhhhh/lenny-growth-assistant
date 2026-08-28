@@ -1,5 +1,6 @@
 import {
   ApiError,
+  Artifact,
   ChatResponse,
   Config,
   DeepHealth,
@@ -69,6 +70,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
+
+  getArtifact: (id: string) => req<Artifact>(`/api/artifacts/${id}`),
 };
 
 export { ApiError };

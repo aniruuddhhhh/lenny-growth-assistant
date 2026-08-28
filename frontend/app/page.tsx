@@ -2,8 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { ApiError, Config, DeepHealth, Message, Session } from "@/lib/types";
+import {
+  ApiError,
+  Artifact,
+  Config,
+  DeepHealth,
+  Message,
+  Session,
+} from "@/lib/types";
 import { SessionRail } from "@/components/SessionRail";
+import { ArtifactViewer } from "@/components/ArtifactViewer";
 import { ProviderBadge } from "@/components/ProviderBadge";
 import { Composer } from "@/components/Composer";
 import { MessageView } from "@/components/MessageView";
@@ -12,6 +20,18 @@ import { EmptyState } from "@/components/EmptyState";
 import { Banner } from "@/components/Banner";
 
 const HEALTH_POLL_MS = 30_000;
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMatches(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return matches;
+}
 
 function optimisticUser(sessionId: string, content: string): Message {
   return {
@@ -24,6 +44,7 @@ function optimisticUser(sessionId: string, content: string): Message {
     latency_ms: null,
     token_count: null,
     created_at: new Date().toISOString(),
+    artifact_id: null,
     citations: [],
     citations_source: null,
   };
@@ -46,6 +67,13 @@ export default function Home() {
   const [lastText, setLastText] = useState<string | null>(null);
 
   const [railOpen, setRailOpen] = useState(false);
+
+  const [artifactId, setArtifactId] = useState<string | null>(null);
+  const [artifact, setArtifact] = useState<Artifact | null>(null);
+  const [artifactError, setArtifactError] = useState<string | null>(null);
+  const artifactTriggerRef = useRef<HTMLElement | null>(null);
+
+  const isXl = useMediaQuery("(min-width: 1280px)");
 
   const endRef = useRef<HTMLDivElement>(null);
   // activeId as a ref, so an in-flight send that resolves after the user has
@@ -181,6 +209,57 @@ export default function Home() {
     if (activeId && lastText) doSend(activeId, lastText);
   }, [activeId, lastText, doSend]);
 
+  // ---- artifact panel ----
+  useEffect(() => {
+    if (!artifactId) {
+      setArtifact(null);
+      setArtifactError(null);
+      return;
+    }
+    let cancelled = false;
+    setArtifact(null);
+    setArtifactError(null);
+    api
+      .getArtifact(artifactId)
+      .then((a) => !cancelled && setArtifact(a))
+      .catch((e) => {
+        if (cancelled) return;
+        setArtifactError(
+          e instanceof ApiError ? e.message : "Could not load the artifact.",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [artifactId]);
+
+  const openArtifact = useCallback((id: string) => {
+    artifactTriggerRef.current =
+      (document.activeElement as HTMLElement | null) ?? null;
+    setArtifactId(id);
+  }, []);
+
+  const closeArtifact = useCallback(() => {
+    setArtifactId(null);
+    // Return focus to the message control that opened the panel (design.md §7).
+    artifactTriggerRef.current?.focus();
+    artifactTriggerRef.current = null;
+  }, []);
+
+  // A closed session or a switch clears the panel.
+  useEffect(() => {
+    setArtifactId(null);
+  }, [activeId]);
+
+  // Esc closes the panel even while it's still loading (ArtifactViewer owns this
+  // once the content is in).
+  useEffect(() => {
+    if (!artifactId || artifact) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeArtifact();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [artifactId, artifact, closeArtifact]);
+
   const handleNew = useCallback(() => {
     setActiveId(null);
     setMessages([]);
@@ -247,6 +326,30 @@ export default function Home() {
           : undefined;
 
   const showEmptyState = !activeId && messages.length === 0 && !pending;
+
+  const panelBody = artifact ? (
+    <ArtifactViewer artifact={artifact} onClose={closeArtifact} />
+  ) : (
+    <section
+      aria-label="Artifact viewer"
+      className="flex h-full flex-col bg-white"
+    >
+      <header className="flex items-center justify-between border-b border-neutral-200 px-4 py-3">
+        <h2 className="text-[15px] font-semibold text-neutral-900">Artifact</h2>
+        <button
+          type="button"
+          onClick={closeArtifact}
+          aria-label="Close artifact"
+          className="rounded-lg border border-neutral-300 px-2 py-1 text-sm text-neutral-700 hover:border-neutral-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+        >
+          &times;
+        </button>
+      </header>
+      <p className="p-4 text-sm text-neutral-600">
+        {artifactError ?? "Loading artifact…"}
+      </p>
+    </section>
+  );
 
   const rail = (
     <SessionRail
@@ -335,7 +438,12 @@ export default function Home() {
               ) : (
                 <ol className="flex flex-col gap-6" aria-live="polite">
                   {messages.map((m) => (
-                    <MessageView key={m.id} message={m} />
+                    <MessageView
+                      key={m.id}
+                      message={m}
+                      onOpenArtifact={openArtifact}
+                      activeArtifactId={artifactId}
+                    />
                   ))}
 
                   {pending && (
@@ -441,7 +549,36 @@ export default function Home() {
             disabledReason={composerReason}
           />
         </main>
+
+        {/* artifact panel — xl: in-flow column, conversation compresses (design.md §5) */}
+        {artifactId && isXl && (
+          <aside className="hidden w-[480px] shrink-0 border-l border-neutral-200 xl:block">
+            {panelBody}
+          </aside>
+        )}
       </div>
+
+      {/* below xl: overlay — 50% sheet on tablet, full-screen with a back control on mobile */}
+      {artifactId && !isXl && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="Close artifact"
+            className="absolute inset-0 hidden bg-black/30 md:block"
+            onClick={closeArtifact}
+          />
+          <div className="absolute inset-y-0 right-0 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl md:w-1/2">
+            <button
+              type="button"
+              onClick={closeArtifact}
+              className="border-b border-neutral-200 px-4 py-2 text-left text-sm font-medium text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 md:hidden"
+            >
+              ← Back to conversation
+            </button>
+            {panelBody}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

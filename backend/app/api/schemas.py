@@ -55,6 +55,7 @@ class MessageOut(BaseModel):
     latency_ms: int | None
     token_count: int | None
     created_at: datetime
+    artifact_id: UUID | None = None  # set when the turn emitted an artifact (SPEC.md §6)
     citations: list[CitationOut] = []
     # "markers"  -> the answer contains [n] markers pointing at these chunks; label them "Sources cited"
     # "fallback" -> the model emitted no usable markers; these are the chunks it was given. Label "Sources consulted"
@@ -75,3 +76,16 @@ class ChatResponse(BaseModel):
 
 class SessionDetail(SessionOut):
     messages: list[MessageOut] = []
+
+
+# ---- artifacts ----
+class ArtifactOut(BaseModel):
+    id: UUID
+    session_id: UUID
+    message_id: UUID | None
+    type: str  # 'markdown' | 'html'
+    title: str | None
+    content: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}

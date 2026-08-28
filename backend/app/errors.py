@@ -31,6 +31,7 @@ class ErrorEnvelope(BaseModel):
 ERROR_CATALOG: dict[str, tuple[int, str]] = {
     "VALIDATION_ERROR": (422, "The request body is invalid."),
     "SESSION_NOT_FOUND": (404, "No session with that id."),
+    "ARTIFACT_NOT_FOUND": (404, "No artifact with that id."),
     "EMPTY_CORPUS": (409, "The knowledge base is empty — run `python -m app.ingest` first."),
     "NO_RELEVANT_CONTEXT": (200, "The transcripts do not cover this question."),
     "OLLAMA_UNAVAILABLE": (503, "Local model server is not reachable."),

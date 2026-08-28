@@ -217,15 +217,20 @@ labelled evaluation set, which this engagement did not have.
 
 ## Status
 
-Phases 0–5 complete: scaffold + compose + health (0), ingestion CLI (1),
+Phases 0–6 complete: scaffold + compose + health (0), ingestion CLI (1),
 pgvector retrieval + citation assembly with content dedup (2), the
 `AgentProvider` interface with the local Ollama loop, shared tool registry, and
 the chat/session endpoints (3), the `ClaudeAgentProvider` cloud path via the
 Claude Agent SDK with the `LLM_PROVIDER` toggle surfaced at `/api/config` (4),
-and the chat frontend — multi-turn conversation, citations grouped by episode
-with the cited/consulted distinction, session rail, provider badge, and the
-honest-decline / empty-corpus / Ollama-unavailable / timeout states (5).
+the chat frontend — multi-turn conversation, citations grouped by episode with
+the cited/consulted distinction, session rail, provider badge, and the
+honest-decline / empty-corpus / Ollama-unavailable / timeout states (5), and the
+artifact viewer — `emit_artifact` tool → `skills/artifact.py` → `artifacts`
+table → `GET /api/artifacts/{id}`, rendered beside the conversation in a
+sandboxed iframe (`allow-scripts`, no `allow-same-origin`) with an injected CSP
+that blocks network egress; markdown artifacts sanitised server-side at rest and
+again on render (6).
 A real question returns a grounded answer with citations persisted to the
 database; `docker compose up` with no `.env` runs the full local path with no
-keys. See `SPEC.md` section 12 for the remaining phases (artifact viewer,
-Ship 30 skill).
+keys. See `SPEC.md` section 12 for the remaining phases (Ship 30 skill, tests,
+fresh-clone verification).

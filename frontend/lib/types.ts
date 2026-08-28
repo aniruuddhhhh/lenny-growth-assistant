@@ -27,8 +27,19 @@ export interface Message {
   latency_ms: number | null;
   token_count: number | null;
   created_at: string;
+  artifact_id: string | null;
   citations: Citation[];
   citations_source: CitationsSource;
+}
+
+export interface Artifact {
+  id: string;
+  session_id: string;
+  message_id: string | null;
+  type: "markdown" | "html";
+  title: string | null;
+  content: string;
+  created_at: string;
 }
 
 export interface Session {

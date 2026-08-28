@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import config, health, messages, sessions
+from app.api import artifacts, config, health, messages, sessions
 from app.config import settings
 from app.errors import (
     AppError,
@@ -38,6 +38,7 @@ app.include_router(health.router)
 app.include_router(config.router)
 app.include_router(sessions.router)
 app.include_router(messages.router)
+app.include_router(artifacts.router)
 
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(Exception, unhandled_error_handler)

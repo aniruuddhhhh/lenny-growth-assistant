@@ -25,7 +25,15 @@ function UserMessage({ content }: { content: string }) {
   );
 }
 
-function AssistantMessage({ message }: { message: Message }) {
+function AssistantMessage({
+  message,
+  onOpenArtifact,
+  activeArtifactId,
+}: {
+  message: Message;
+  onOpenArtifact: (id: string) => void;
+  activeArtifactId: string | null;
+}) {
   const decline = isHonestDecline(message);
   return (
     <li className="flex flex-col">
@@ -57,6 +65,19 @@ function AssistantMessage({ message }: { message: Message }) {
             source={message.citations_source}
           />
         )}
+        {message.artifact_id && (
+          <button
+            type="button"
+            onClick={() => onOpenArtifact(message.artifact_id!)}
+            aria-pressed={activeArtifactId === message.artifact_id}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-800 hover:border-blue-600 hover:text-blue-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          >
+            <span aria-hidden="true">▤</span>
+            {activeArtifactId === message.artifact_id
+              ? "Artifact open"
+              : "Open artifact"}
+          </button>
+        )}
       </div>
       {message.provider && (
         <p className="mt-1.5 text-xs text-neutral-500">
@@ -71,7 +92,21 @@ function AssistantMessage({ message }: { message: Message }) {
   );
 }
 
-export function MessageView({ message }: { message: Message }) {
+export function MessageView({
+  message,
+  onOpenArtifact,
+  activeArtifactId,
+}: {
+  message: Message;
+  onOpenArtifact: (id: string) => void;
+  activeArtifactId: string | null;
+}) {
   if (message.role === "user") return <UserMessage content={message.content} />;
-  return <AssistantMessage message={message} />;
+  return (
+    <AssistantMessage
+      message={message}
+      onOpenArtifact={onOpenArtifact}
+      activeArtifactId={activeArtifactId}
+    />
+  );
 }
