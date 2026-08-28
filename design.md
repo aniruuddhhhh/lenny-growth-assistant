@@ -164,7 +164,8 @@ acceptance criteria.
 | **Ollama unavailable** | Banner above composer: "The local model server isn't reachable." Shows the start command. Composer disabled. |
 | **Cloud unavailable** (`CLOUD_UNAVAILABLE`) | Inline notice on the failed message. Session preserved, other messages untouched. |
 | **Model timeout** | Assistant slot shows the timeout with a retry action. The user's message is not lost. |
-| **Database unavailable** | Full-width banner. Existing messages remain visible. The app degrades; it does not blank. |
+| **Database unavailable** | Full-width banner ("check the `db` container is running"). Existing messages remain visible. The app degrades; it does not blank. |
+| **Schema not initialised** (`db: uninitialized`) | Distinct info banner — Postgres is up but has no tables (startup migration failed). Names the ingest command verbatim. Not the "container isn't running" message, which would be wrong. |
 | **Artifact open** | Conversation compresses, artifact slides in, focus moves to the panel heading. |
 
 **Rule across all error states: name what failed, and name the action.** "An

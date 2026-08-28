@@ -302,6 +302,10 @@ export default function Home() {
       health?.components?.ollama?.status === "error");
   const dbDown =
     code === "DB_UNAVAILABLE" || health?.components?.db?.status === "error";
+  // Postgres is reachable but the schema was never created (migrations run on
+  // API startup and during ingest; this only shows if startup migration failed).
+  const dbUninitialized =
+    !dbDown && health?.components?.db?.status === "uninitialized";
   const emptyCorpus = code === "EMPTY_CORPUS";
   const timedOut = code === "MODEL_TIMEOUT";
   const cloudErr = code === "CLOUD_KEY_MISSING" || code === "CLOUD_UNAVAILABLE";
@@ -310,11 +314,13 @@ export default function Home() {
     !apiDown &&
     !ollamaDown &&
     !dbDown &&
+    !dbUninitialized &&
     !emptyCorpus &&
     !timedOut &&
     !cloudErr;
 
-  const composerDisabled = pending || apiDown || ollamaDown || dbDown;
+  const composerDisabled =
+    pending || apiDown || ollamaDown || dbDown || dbUninitialized;
   const composerReason = pending
     ? "Waiting for the current response…"
     : apiDown
@@ -323,7 +329,9 @@ export default function Home() {
         ? "The local model server isn't reachable — see the notice above."
         : dbDown
           ? "The database isn't reachable — see the notice above."
-          : undefined;
+          : dbUninitialized
+            ? "The database schema isn't initialised — see the notice above."
+            : undefined;
 
   const showEmptyState = !activeId && messages.length === 0 && !pending;
 
@@ -427,6 +435,20 @@ export default function Home() {
                     Messages already loaded are still shown. New messages can&apos;t
                     be sent until the database recovers. Check that the{" "}
                     <code>db</code> container is running.
+                  </Banner>
+                </div>
+              )}
+
+              {dbUninitialized && (
+                <div className="mb-6">
+                  <Banner
+                    variant="info"
+                    heading="The database schema isn't initialised yet."
+                    command="docker compose exec api python -m app.ingest"
+                  >
+                    Postgres is running, but no tables have been created. Run the
+                    ingest command — it applies the migrations and loads the
+                    transcripts — then reload.
                   </Banner>
                 </div>
               )}

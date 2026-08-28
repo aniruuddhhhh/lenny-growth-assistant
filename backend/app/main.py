@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI, Request
@@ -22,7 +23,24 @@ from app.logging import configure_logging
 configure_logging()
 log = structlog.get_logger()
 
-app = FastAPI(title="Lenny Growth Assistant API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Bring the schema to head on startup so a fresh clone (`docker compose up`
+    # before any ingest) answers the first chat request with the honest
+    # EMPTY_CORPUS path, not a missing-table 500. Failure here is non-fatal: the
+    # API still starts and /health/deep reports the DB state — degraded, not dead.
+    try:
+        from app.db.migrate import run_migrations
+
+        run_migrations()
+        log.info("startup.migrations", status="ok")
+    except Exception as exc:  # noqa: BLE001
+        log.error("startup.migrations", status="error", detail=str(exc)[:300])
+    yield
+
+
+app = FastAPI(title="Lenny Growth Assistant API", lifespan=lifespan)
 
 # The chat UI (Phase 5) is a separate origin (Next.js dev server on :3000) that
 # calls this API directly from the browser. Without CORS every fetch is blocked.

@@ -71,7 +71,12 @@ without duplicating it.
 
 PostgreSQL 16 with the `vector` extension. One Alembic migration creates all six
 tables; ingestion populates the first two and the request path populates the
-rest.
+rest. Migrations run automatically on **API startup** (`main.py` lifespan) and
+again at the start of every ingest, so a fresh `docker compose up` has a valid
+schema before the first request — the cold path is `EMPTY_CORPUS`, not a
+missing-table error. Startup migration failure is non-fatal: the API still
+serves, and `/health/deep` reports `db: uninitialized` with the ingest command
+to run.
 
 ### transcripts
 | Column | Type | Notes |
@@ -594,6 +599,7 @@ Structured JSON logs via `structlog` (`app/logging.py`). The HTTP middleware in
 | `tool.call` | tool, args, result_chars | Tool-registry activity |
 | `provider.fallback` | requested, using, reason | `LLM_PROVIDER=claude` with no usable key |
 | `ingest.progress` | episode, chunks, status | Ingestion runs |
+| `startup.migrations` | status, detail | Schema migration on API boot |
 
 There is no dedicated `db.error` event — database failures raise `AppError`
 (`DB_UNAVAILABLE`) and are logged by the central handler as `api.error`, and
@@ -613,7 +619,8 @@ application further.
 | Model timeout | 504 `MODEL_TIMEOUT`; session preserved |
 | Empty corpus | `EMPTY_CORPUS`; UI names the ingest command |
 | Nothing above floor | `NO_RELEVANT_CONTEXT`; honest decline; zero model calls |
-| Database unavailable | `/health/deep` reports it; 503 on chat; UI degrades, does not blank |
+| Database unreachable | `/health/deep` → `db: error`; 503 on chat; UI degrades, does not blank |
+| Schema not initialised (startup migration failed) | `/health/deep` → `db: uninitialized`; UI banner names the ingest command; distinct from "unreachable" |
 
 ---
 

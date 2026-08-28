@@ -70,11 +70,11 @@ so setting either in `.env` has no effect — this is intentional, not a bug.
 
 ## Ingesting transcripts
 
-This command **creates the database schema** (it runs the Alembic migrations),
-then clones/pulls the transcript repo and embeds it (CPU-only, `fastembed`,
-`BAAI/bge-small-en-v1.5`). The API does not create tables on startup, so run
-this once before using the chat endpoints — until it has run, `/health` is 200
-but a chat request errors.
+The API runs the Alembic migrations on startup, so the schema exists as soon as
+`docker compose up` is healthy — a chat request before any ingest returns a
+clean `EMPTY_CORPUS` ("run the ingest command"), not an error. This command
+(re-)runs the migrations too, then clones/pulls the transcript repo and embeds
+it (CPU-only, `fastembed`, `BAAI/bge-small-en-v1.5`):
 
 ```bash
 docker compose exec api python -m app.ingest --limit 25

@@ -26,17 +26,34 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+_INGEST_CMD = "docker compose exec api python -m app.ingest"
+
+
 def _check_db() -> dict:
+    """Three outcomes, deliberately distinct:
+    - `error`         — cannot reach Postgres at all (container down, bad URL)
+    - `uninitialized` — connected, but the schema does not exist yet
+    - `ok`            — connected and migrated (`chunks` may still be empty)
+    """
     try:
         db = SessionLocal()
+    except Exception as exc:  # noqa: BLE001 - deep health must never raise
+        return {"status": "error", "detail": f"cannot open a connection: {str(exc)[:180]}"}
+    try:
         try:
             db.execute(text("SELECT 1"))
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "error", "detail": f"cannot connect to Postgres: {str(exc)[:180]}"}
+        try:
             n = db.execute(text("SELECT count(*) FROM chunks")).scalar_one()
-        finally:
-            db.close()
+        except Exception:  # noqa: BLE001 - table missing = schema not migrated
+            return {
+                "status": "uninitialized",
+                "detail": f"connected, but the schema is not initialised — run: {_INGEST_CMD}",
+            }
         return {"status": "ok", "chunks": int(n)}
-    except Exception as exc:  # noqa: BLE001 - deep health must never raise
-        return {"status": "error", "detail": str(exc)[:200]}
+    finally:
+        db.close()
 
 
 def _check_ollama() -> dict:

@@ -5,11 +5,10 @@ from pathlib import Path
 
 import structlog
 import yaml
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import select
 
 from app.config import settings
+from app.db.migrate import run_migrations as _run_migrations
 from app.db.models import Chunk, Transcript
 from app.db.session import SessionLocal
 from app.ingest import chunk as chunk_mod
@@ -22,11 +21,6 @@ _FRONTMATTER = re.compile(r"^---\n(?P<yaml>.*?)\n---\n(?P<body>.*)$", re.DOTALL)
 
 CACHE_DIR = Path("/app/data")
 EMBED_CACHE_DIR = embed_mod.EMBED_CACHE_DIR  # re-exported for backward compatibility
-
-
-def _run_migrations() -> None:
-    cfg = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
-    command.upgrade(cfg, "head")
 
 
 def _parse_frontmatter(text: str) -> tuple[dict, str]:
