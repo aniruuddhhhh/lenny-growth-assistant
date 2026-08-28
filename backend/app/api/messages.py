@@ -32,6 +32,8 @@ from app.config import settings
 from app.db.models import Artifact, ChatSession, Citation, Message
 from app.errors import AppError
 from app.retrieval import search as search_mod
+from app.skills import ship30
+from app.skills.artifact import create_artifact
 
 log = structlog.get_logger()
 
@@ -89,6 +91,46 @@ def _persist_assistant(
     return msg
 
 
+def _essay_turn(
+    db: Session, session: ChatSession, topic: str, chunks: list
+) -> ChatResponse:
+    """Staged Ship 30 essay -> a markdown artifact, deterministically (Phase 7
+    ruling: the artifact never depends on the model emitting a tool call). The
+    assistant message is a one-line pointer; the essay lives in the artifact and
+    the retrieved chunks are attached as citations, same as a normal answer."""
+    provider = get_provider()
+    essay = ship30.generate_essay(provider, question=topic, chunks=chunks)
+
+    art = create_artifact(
+        db,
+        session_id=session.id,
+        type="markdown",
+        title=essay.title,
+        content=essay.markdown,
+    )
+    msg = _persist_assistant(
+        db, session, essay.reply_text,
+        provider=provider.name, model=provider.model,
+        latency_ms=essay.total_latency_ms, token_count=essay.completion_tokens,
+        citations=[(c.rank, c.chunk_id, c.score) for c in chunks],
+    )
+    art.message_id = msg.id
+    db.commit()
+    db.refresh(msg)
+
+    log.info(
+        "artifact.render",
+        session_id=str(session.id),
+        message_id=str(msg.id),
+        type="markdown",
+        kind="ship30",
+        bytes=len(essay.markdown),
+        word_count=essay.word_count,
+        violations=essay.violations,
+    )
+    return ChatResponse(message=message_to_out(db, msg), grounded=True)
+
+
 @router.get("/{session_id}/messages", response_model=MessageList)
 def list_messages(session_id: UUID, db: Session = Depends(get_db)) -> MessageList:
     _get_session_or_404(db, session_id)
@@ -112,10 +154,17 @@ def post_message(
     provider_name = effective_provider()
     model_name = settings.anthropic_model if provider_name == "claude" else settings.ollama_model
 
+    # ---- Ship 30 essay skill routes here (SPEC.md §8). Detection is keyword-only
+    # and happens before retrieval so a deictic request ("an essay about that")
+    # can be retrieved against the topic discussed earlier in the session. ----
+    is_essay = ship30.looks_like_essay_request(question)
+    retrieval_query = ship30.essay_topic_query(question, history) if is_essay else question
+    retrieval_k = ship30.ESSAY_TOP_K if is_essay else None
+
     # ---- retrieval + hard grounding short-circuit (SPEC.md section 7) ----
     # search_above_floor emits the canonical `retrieval.query` log line.
     try:
-        chunks = search_mod.search_above_floor(db, question)
+        chunks = search_mod.search_above_floor(db, retrieval_query, retrieval_k)
     except search_mod.EmptyCorpusError as exc:
         raise AppError("EMPTY_CORPUS", detail=str(exc)) from exc
 
@@ -127,6 +176,23 @@ def post_message(
         )
         log.info("chat.decline", session_id=str(session_id), reason="no_relevant_context")
         return ChatResponse(message=message_to_out(db, msg), grounded=True)
+
+    if is_essay:
+        if len(chunks) < ship30.ESSAY_MIN_CHUNKS:
+            msg = _persist_assistant(
+                db, session, ship30.THIN_COVERAGE_TEXT,
+                provider=provider_name, model=model_name,
+                latency_ms=0, token_count=None,
+                citations=[(c.rank, c.chunk_id, c.score) for c in chunks],
+            )
+            log.info(
+                "skill.ship30.declined",
+                session_id=str(session_id),
+                reason="thin_coverage",
+                chunks=len(chunks),
+            )
+            return ChatResponse(message=message_to_out(db, msg), grounded=True)
+        return _essay_turn(db, session, retrieval_query, chunks)
 
     # ---- grounded answer via the configured provider ----
     provider = get_provider()

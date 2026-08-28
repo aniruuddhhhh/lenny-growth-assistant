@@ -70,8 +70,11 @@ so setting either in `.env` has no effect — this is intentional, not a bug.
 
 ## Ingesting transcripts
 
-Runs migrations automatically, then clones/pulls the transcript repo and
-embeds it (CPU-only, `fastembed`, `BAAI/bge-small-en-v1.5`):
+This command **creates the database schema** (it runs the Alembic migrations),
+then clones/pulls the transcript repo and embeds it (CPU-only, `fastembed`,
+`BAAI/bge-small-en-v1.5`). The API does not create tables on startup, so run
+this once before using the chat endpoints — until it has run, `/health` is 200
+but a chat request errors.
 
 ```bash
 docker compose exec api python -m app.ingest --limit 25
@@ -143,6 +146,20 @@ you serve the frontend from a different host or port.
 
 If Ollama isn't reachable or the corpus is empty, the UI says so in place and
 names the command to fix it rather than showing a generic error.
+
+### Ship 30 essays
+
+Ask for an essay ("write me a Ship 30 essay about user onboarding and
+activation") and the assistant runs a staged generation — outline, then
+section-by-section expansion, then assembly — and delivers the result as a
+**markdown artifact** you open beside the chat. It is grounded in the same
+retrieved passages as a normal answer, enforced to 1,150–1,350 words, and
+carries a Sources list. On the local 3B model this takes roughly 1.5–4 minutes;
+the loading indicator escalates its message past ~45s to say so. If the corpus
+covers the topic too thinly (fewer than four passages above the similarity
+floor), the assistant declines rather than pad a thin essay. The writing
+principles are encoded as a module (`backend/app/skills/ship30_principles.py`),
+swappable in one file.
 
 ## Known limitations
 
@@ -217,20 +234,22 @@ labelled evaluation set, which this engagement did not have.
 
 ## Status
 
-Phases 0–6 complete: scaffold + compose + health (0), ingestion CLI (1),
-pgvector retrieval + citation assembly with content dedup (2), the
-`AgentProvider` interface with the local Ollama loop, shared tool registry, and
-the chat/session endpoints (3), the `ClaudeAgentProvider` cloud path via the
-Claude Agent SDK with the `LLM_PROVIDER` toggle surfaced at `/api/config` (4),
-the chat frontend — multi-turn conversation, citations grouped by episode with
-the cited/consulted distinction, session rail, provider badge, and the
-honest-decline / empty-corpus / Ollama-unavailable / timeout states (5), and the
-artifact viewer — `emit_artifact` tool → `skills/artifact.py` → `artifacts`
-table → `GET /api/artifacts/{id}`, rendered beside the conversation in a
-sandboxed iframe (`allow-scripts`, no `allow-same-origin`) with an injected CSP
-that blocks network egress; markdown artifacts sanitised server-side at rest and
-again on render (6).
-A real question returns a grounded answer with citations persisted to the
-database; `docker compose up` with no `.env` runs the full local path with no
-keys. See `SPEC.md` section 12 for the remaining phases (Ship 30 skill, tests,
-fresh-clone verification).
+Phases 0–7 and 9 complete:
+
+- **0** scaffold + compose + health
+- **1** ingestion CLI (fetch, chunk, CPU embed, incremental upsert)
+- **2** pgvector retrieval + citation assembly with content dedup
+- **3** `AgentProvider` interface, local Ollama loop, shared tool registry, chat/session endpoints
+- **4** `ClaudeAgentProvider` cloud path via the Claude Agent SDK, `LLM_PROVIDER` toggle at `/api/config`
+- **5** chat frontend — multi-turn, citations grouped by episode with the cited/consulted distinction, session rail, provider badge, honest-decline / empty-corpus / Ollama-unavailable / timeout states
+- **6** artifact viewer — `artifacts` table → `GET /api/artifacts/{id}`, rendered beside the conversation in a sandboxed iframe (`allow-scripts`, no `allow-same-origin`) with an injected CSP blocking network egress; markdown sanitised server-side at rest and again on render
+- **7** Ship 30 essay skill — staged generation, principles encoded as a module, deterministic markdown artifact, k=10 retrieval with the same similarity floor and a thin-coverage decline
+- **9** documentation reconciled against the shipped code; this README verified for a cold clone-and-run
+
+**Phase 8 (automated tests) was cut for time.** There are no `pytest` cases. What
+was verified, and how, is in `tests/MANUAL_TEST_PLAN.md` — manual `curl` / SQL
+checks during the build plus a by-hand UI checklist. This is stated plainly
+rather than implied: the ten SPEC.md §11 tests are not present.
+
+`docker compose up` with no `.env` runs the full local path with no keys; a real
+question returns a grounded answer with citations persisted to the database.

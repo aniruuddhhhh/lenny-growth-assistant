@@ -22,11 +22,16 @@ export function LoadingIndicator({ elapsed }: { elapsed: number }) {
           Thinking&hellip; {elapsed}s
         </span>
       </div>
-      {elapsed >= 10 && (
+      {elapsed >= 45 ? (
+        <p className="text-sm text-amber-600">
+          Still working — a staged essay runs several model passes and can take a
+          few minutes on the local model.
+        </p>
+      ) : elapsed >= 10 ? (
         <p className="text-sm text-amber-600">
           Local models are slower — this usually takes 10&ndash;30 seconds.
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

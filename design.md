@@ -138,6 +138,14 @@ produced an answer.
 Header with title, type badge, copy button, close. Body renders by type. See
 §6.
 
+A **Ship 30 essay** (Phase 7) surfaces here like any other artifact: the
+assistant message is a one-line pointer ("I've drafted a 1,240-word essay …
+open the artifact to read it") carrying the retrieved chunks as citations, and
+an "Open artifact" button beside it opens the markdown essay in this viewer.
+Staged generation takes ~1.5–4 min on the local model, so this turn leans hard
+on the **Waiting (>10s)** state — the elapsed-seconds indicator is the only
+progress signal until it completes (streaming is out of scope).
+
 ---
 
 ## 4. Interaction states
@@ -149,7 +157,7 @@ acceptance criteria.
 |---|---|
 | **Empty session** | Product name, one line on what it does, three example questions as clickable chips. The chips matter — a blank chat box tells a new user nothing about scope. |
 | **Sending** | Composer disabled, user message appears immediately, assistant placeholder shows an animated indicator with elapsed seconds. |
-| **Waiting (>10s)** | Indicator adds "Local models are slower — this usually takes 10–30 seconds." Sets expectations rather than letting the user assume a hang. |
+| **Waiting (>10s)** | Indicator adds "Local models are slower — this usually takes 10–30 seconds." At >45s it escalates to a staged-essay note ("several model passes … a few minutes"). Sets expectations rather than letting the user assume a hang. |
 | **Grounded answer** | Message plus citation group. |
 | **Honest decline** (`NO_RELEVANT_CONTEXT`) | Assistant message, neutral styling, no citation block, no error colour. Rendered as an answer because it *is* one. Suggests rephrasing more specifically. |
 | **Empty corpus** (`EMPTY_CORPUS`) | Distinct info panel naming the ingest command verbatim. Not styled as a model reply — this is an operator problem, not a conversational one. |

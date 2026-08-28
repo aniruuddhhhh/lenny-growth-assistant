@@ -1,10 +1,10 @@
 # architecture.md — The Lenny Growth Assistant
 
 > **Status note.** Sections marked ✅ describe code that exists and has been
-> verified. Sections marked ⏳ describe the intended design for components not
-> yet built at the time of writing. Before submission, every ⏳ must be
-> reconciled against the actual implementation — a document that disagrees with
-> its own repository is worse than no document.
+> verified. As of Phase 9 every section has been reconciled against the shipped
+> implementation — there are no remaining ⏳ (not-yet-built) sections. The floor
+> calibration in §5 and the observability events in §9 were corrected in this
+> pass to match the code.
 
 ---
 
@@ -219,17 +219,24 @@ cheap `COUNT` before the kNN query runs.
 
 ### Floor calibration — measured, not guessed
 
-Cosine similarity (`1.0 - cosine_distance`), measured across three query
-classes:
+Cosine similarity (`1.0 - cosine_distance`). Re-calibrated 2026-08-27 with the
+BGE query-instruction prefix applied to queries, five probes per class:
 
-| Class | Example | Observed range |
+| Class | Example | Top-1 range |
 |---|---|---|
-| On-topic | "How do I find product-market fit?" | 0.72 – 0.79 |
-| Adjacent, uncovered | "Best CRM for a 10-person sales team?" | 0.68 – 0.69 |
-| Off-topic | "How do I replace a car battery?" | 0.47 – 0.51 |
+| On-topic (covered) | "How should I approach a pricing change for our B2B SaaS product" | 0.71 – 0.74 |
+| Adjacent, uncovered | "What accounting software should a small nonprofit use" | 0.63 – 0.73 |
+| Off-topic | "How does compound interest work on a savings account" | 0.54 – 0.67 |
 
-`RETRIEVAL_SIMILARITY_FLOOR = 0.60` — the midpoint of the widest reliable
-separation (0.51 → 0.68), leaving roughly 0.09 of margin on each side.
+`RETRIEVAL_SIMILARITY_FLOOR = 0.70`. The on-topic floor (0.71) sits only ~0.04
+above the off-topic ceiling (0.67), and the adjacent-uncovered class straddles
+the line. 0.70 is chosen to keep **false passes near zero** — a
+fabricated-looking grounded answer is worse than a decline — at the cost of
+occasionally declining a genuinely-covered question phrased tersely. An earlier
+calibration (floor 0.60) was invalidated: its off-topic probes were short
+keyword fragments, which embed very differently from the natural-language
+questions users type. See README "Known limitations" for the full table and the
+workaround (rephrase more specifically).
 
 **Grounding is enforced in code, not by prompt.** When retrieval returns nothing
 above the floor, the request short-circuits to the no-answer response and
@@ -238,10 +245,13 @@ path returning before the model is invoked cannot.
 
 ### Structural limitation of a single global floor
 
-The on-topic floor (0.72) sits only ~0.03 above the adjacent-uncovered ceiling
-(0.69). A single global threshold can therefore reliably separate *"nothing like
-this exists in the corpus"* from everything else, but **cannot** separate *"this
-specific narrow topic is not covered"* from a genuine match.
+The on-topic floor (0.71) sits only ~0.04 above the off-topic ceiling (0.67),
+and the adjacent-uncovered band overlaps both. A single global threshold can
+reliably separate *"nothing like this exists in the corpus"* from everything
+else, but **cannot** separate *"this specific narrow topic is not covered"* from
+a genuine match — full-sentence queries all regress toward the corpus centroid
+because the corpus is one genre (people talking conversationally about product
+and growth).
 
 This is a property of the mechanism, not a defect. **Citations are the
 mitigation**: the user sees which episodes produced the answer and judges
@@ -280,19 +290,21 @@ expandable to the individual excerpts. The `citations` array carries
 `episode_slug`, so grouping is a client-side concern — the API shape does not
 change.
 
-### Known limitation: BGE query instruction prefix
+### BGE query instruction prefix
 
 BGE retrieval models are trained with an instruction prefix on queries but not
-passages. fastembed applies none — `query_embed()`, `passage_embed()` and
-`embed()` all resolve to identical behaviour for this model, confirmed by
-reading the package source.
+passages, and fastembed's `query_embed()` / `passage_embed()` / `embed()` all
+resolve to identical behaviour for this model (confirmed by reading the package
+source). So `ingest/embed.py::embed_query` (called from `retrieval/search.py`)
+prepends the prefix
+(`"Represent this sentence for searching relevant passages: "`) to the query
+string itself before embedding; chunks are embedded without it at ingest.
 
-Not corrected, deliberately. Adding the prefix shifts all three score bands and
-invalidates the floor calibration above, and there is no labelled evaluation set
-to prove the change is a net gain. Trading a measured calibration for an
-unmeasured improvement is a bad trade. fastembed's own registry notes that
-prefixes are "not so necessary" for v1.5, which was fine-tuned to reduce this
-dependence. Recorded as uncorrected degradation of unquantified size.
+It was added during the 2026-08-27 calibration pass. It barely moved the score
+bands — consistent with fastembed's note that v1.5 has low prefix dependence —
+so the floor above was re-measured with it in place rather than treated as a
+separate correction. Settling whether it is a net gain needs a labelled
+evaluation set this engagement did not have.
 
 ---
 
@@ -371,6 +383,91 @@ working product. A key that is present but *rejected* (bad key, API down) is a
 different case: `/api/config` shows `claude` available, and the failed call
 returns a structured `CLOUD_UNAVAILABLE` / `CLOUD_KEY_MISSING` 503 with the
 session preserved.
+
+---
+
+## 6A. Skills: the Ship 30 essay ✅ (Phase 7)
+
+Both providers consume the same skill modules. The Ship 30 essay (`skills/ship30.py`)
+is the one that needs its own orchestration, for two reasons.
+
+### The principles are a module, not a prompt string
+
+`skills/ship30_principles.py` holds the writing style as a tuple of `Principle`
+objects — `key`, `name`, an imperative `prompt_line`, the `stages` it applies to
+(`outline` / `section` / `assembly`), and an optional `checker`. `guidance_for(stage)`
+assembles the relevant lines into that stage's system prompt; `check_essay(text)`
+runs the checkers. Swapping the style (PRD.md assumption A7) is editing one file,
+and each rule is independently importable and assertable.
+
+Per the Phase 7 ruling, the output checks are deliberately small: a word-count
+band (1,150–1,350) and a "carries a citation marker" check. Heading-density and
+bold-budget checks were dropped — structure is guaranteed by the assembler, not
+policed after the fact.
+
+### Staged generation
+
+A 3B model cannot hold a coherent ~1,250-word structure in one generation, so the
+skill runs:
+
+1. **`plan_outline`** → a title, a hook, and 3–5 one-idea section headings. The
+   model hook is kept only if it reads like writing; if it is too short, ends
+   mid-sentence, or shares a 9-word run with any excerpt (a paste), a
+   deterministic template hook replaces it. Unparseable output falls back to a
+   fixed outline.
+2. **`expand_section`** (once per heading, plus a takeaway) → ~195 words each. Each
+   call sees a *rotating window* of 4 excerpts, not all 10, so sections draw on
+   different material and each prompt stays small. One retry on an empty/short
+   return, then a framed fallback paragraph.
+3. **`assemble`** → stitch under the headings, append a Sources list, enforce the
+   word band (one grow pass on the thinnest section if short; deterministic
+   sentence-trimming if long), attach the retrieved chunks as citations.
+
+Per-stage latency is logged (`skill.ship30.stage`, `skill.ship30.done`). On the
+target hardware a run is ~1.5–4 min depending on load — above the PRD's 3-minute
+aspiration but within the "local generation is slow, streaming is the first
+addition" trade-off already documented in §5 there.
+
+### The artifact is deterministic
+
+The essay always becomes a markdown artifact via a direct `create_artifact` call
+in the orchestrator (`api/messages.py::_essay_turn`). It does **not** depend on
+the model emitting an `emit_artifact` tool call — qwen2.5:3b's tool-calling is
+unreliable and the artifact viewer is a graded deliverable. `emit_artifact`
+remains for the ad-hoc HTML case.
+
+### Routing and the coverage gate
+
+`looks_like_essay_request()` is a keyword match, run before retrieval so a deictic
+request ("an essay about that") can retrieve against the topic discussed earlier
+in the session. Essays pull a wider retrieval (k=10) but the **same** similarity
+floor. If fewer than 4 distinct passages clear the floor, the skill declines
+honestly rather than pad a thin essay from one passage — the grounding rule from
+§5 applies to essays too.
+
+### Known limitation: 3B prose quality
+
+The scaffolding is deterministic and correct; the prose is at the ceiling of a
+3B model. Observed across build-time essay runs:
+
+- **Invented specifics** — a date, a percentage, or a company name not in the
+  excerpts (e.g. "Pro Co-Pilot", hallucinated from transcript mentions of
+  "co-pilot"). The section prompt forbids it; the model still does it
+  occasionally.
+- **Light misattribution** — a claim assigned to the wrong guest.
+- **Garbled sentences** carried over from transcript phrasing.
+- **Topic drift in the outline** — the planner has produced a section heading on
+  a topic that does **not** appear in the retrieved passages, which the
+  expansion stage then has to fill from unrelated excerpts. Observed; not
+  currently detected or rejected.
+- **Verb-first section openings** — a stripped `[1] source: "…"` paste prefix
+  could decapitate the first sentence. This one *is* handled:
+  `_clean_prose` drops a leading fragment that starts mid-clause.
+
+Citations make every claim checkable — the PRD.md §4 residual-risk position —
+and the provider toggle lets the same request run on Claude for comparison. The
+word-band and has-citation checks are enforced; the drift and hallucination
+above are logged (`skill.ship30.*`) but not gated.
 
 ---
 
@@ -479,21 +576,31 @@ discovering it.
 
 ---
 
-## 9. Observability ⏳
+## 9. Observability ✅
 
-Structured JSON logs via `structlog`. Every line carries `request_id`,
-`session_id`, `provider`, `model`.
+Structured JSON logs via `structlog` (`app/logging.py`). The HTTP middleware in
+`main.py` binds `request_id` and `path` to the context for every request;
+`session_id` / `provider` / `model` appear on the events where they are known.
 
-| Event | Fields | Diagnoses |
+| Event | Fields (representative) | Diagnoses |
 |---|---|---|
-| `retrieval.query` | query, k, top_score, passed_floor, latency_ms | Retrieval failures, floor tuning |
-| `model.call` | provider, model, prompt_tokens, latency_ms | Model performance and cost |
-| `model.error` | code, provider | Provider outages |
-| `artifact.render` | type, bytes | Artifact failures |
-| `db.error` | operation, code | Persistence failures |
+| `retrieval.query` | query, k, top_score, n_results, n_before_floor, floor, passed_floor, latency_ms | Retrieval failures, floor tuning |
+| `model.call` | provider, model, prompt_tokens, completion_tokens, tool_calls, latency_ms | Model performance and cost |
+| `model.error` / `api.error` | code, detail | Provider outages; all other app errors (DB included) route through `api.error` |
+| `chat.answer` / `chat.decline` | session_id, message_id, citations, citations_source, tool_calls, reason | Answer vs. honest-decline outcomes; grounded-answer rate |
+| `artifact.render` | type, bytes, kind (`ship30` for essays), word_count, violations | Artifact + essay output |
+| `skill.ship30.stage` / `.repair` / `.done` | stage, heading, words, latency_ms, word_count, repair_passes, violations, stage_latencies_ms | Per-stage essay generation |
+| `skill.ship30.hook_replaced` / `.outline_unparsed` / `.section_short` / `.declined` | reason, chunks | 3B degradation on the essay path |
+| `tool.call` | tool, args, result_chars | Tool-registry activity |
+| `provider.fallback` | requested, using, reason | `LLM_PROVIDER=claude` with no usable key |
 | `ingest.progress` | episode, chunks, status | Ingestion runs |
 
-`retrieval.query` logging `top_score` and `passed_floor` is what makes
+There is no dedicated `db.error` event — database failures raise `AppError`
+(`DB_UNAVAILABLE`) and are logged by the central handler as `api.error`, and
+`/health/deep` reports the component state.
+
+`retrieval.query` logging `top_score` and `passed_floor`, plus
+`chat.answer`/`chat.decline` carrying the citation outcome, is what makes
 grounded-answer rate computable from logs alone, without instrumenting the
 application further.
 
